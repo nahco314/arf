@@ -43,7 +43,7 @@ impl Fmt<'_> {
             let d = if j > i + 1 {
                 self.derives(&attrs[i..j])
             } else {
-                self.attr(a)
+                self.attr_line(a)
             };
             self.ir.push(d);
             next = self.hi(attrs[j - 1]);
@@ -269,7 +269,7 @@ impl Fmt<'_> {
                     .child(s, N::ItemList)
                     .is_some_and(|l| self.is_skipped(l));
             let d = if self.k(s) == N::InnerAttr {
-                self.attr(s)
+                self.attr_line(s)
             } else if skipped {
                 self.raw(lo, self.hi(s), false)
             } else {
@@ -348,10 +348,11 @@ impl Fmt<'_> {
         self.with_attrs(id, |f, id, lo| f.statement_body(id, lo, last))
     }
     fn statement_body(&mut self, id: Id, lo: u32, last: bool) -> D {
+        self.plain_statement(id, lo, last)
+            .unwrap_or_else(|| self.statement_shapes(id, lo, last))
+    }
+    pub(super) fn statement_shapes(&mut self, id: Id, lo: u32, last: bool) -> D {
         use N::*;
-        if let Some(d) = self.plain(id, lo) {
-            return d;
-        }
         match self.k(id) {
             // `pub const {}`
             ExprStmt if self.k(self.parts(id)[0]) == Vis => self.range(id, lo, self.hi(id)),
@@ -360,6 +361,7 @@ impl Fmt<'_> {
                 let semi = self.tk(self.hi(id) - 1) == T::Semi && self.hi(e) < self.hi(id);
                 let stmt = !(last && !semi && self.style(Edition::E2024))
                     || (self.k(e) == BlockExpr && self.has_attr(id));
+                self.line = e;
                 let d = self.expr_in(e, stmt);
                 if semi {
                     let s = self.tok(self.hi(id) - 1);
@@ -378,21 +380,36 @@ impl Fmt<'_> {
             _ => self.item(id, lo),
         }
     }
-    fn let_stmt(&mut self, id: Id, lo: u32) -> D {
+    /// `let pattern: type =`
+    pub(super) fn let_head(&mut self, id: Id, lo: u32) -> D {
         let k = self.parts(id);
-        let end = self.hi(id) - 1;
         let kw = self.toks(lo, self.lo(k[0]));
         let p = self.pat(k[0]);
         let mut lhs = self.ir.seq(&[kw, SPACE, p]);
-        let mut i = 1;
         let mut at = self.hi(k[0]);
         if self.tk(at) == T::Colon {
             let c = self.tok(at);
             let t = self.node(k[1]);
             lhs = self.ir.seq(&[lhs, c, SPACE, t]);
             at = self.hi(k[1]);
-            i = 2;
         }
+        if self.tk(at) != T::Eq {
+            return lhs;
+        }
+        let eq = self.tok(at);
+        self.ir.seq(&[lhs, SPACE, eq])
+    }
+    fn let_stmt(&mut self, id: Id, lo: u32) -> D {
+        let k = self.parts(id);
+        let end = self.hi(id) - 1;
+        let i = if self.tk(self.hi(k[0])) == T::Colon {
+            2
+        } else {
+            1
+        };
+        let lhs = self
+            .plain_let_head(id, lo)
+            .unwrap_or_else(|| self.let_head(id, lo));
         let semi = if self.tk(end) == T::Semi {
             self.tok(end)
         } else {
@@ -401,8 +418,6 @@ impl Fmt<'_> {
         let Some(&value) = k.get(i) else {
             return self.ir.seq(&[lhs, semi]);
         };
-        let eq = self.tok(at);
-        let lhs = self.ir.seq(&[lhs, SPACE, eq]);
         let a = self.assign(lhs, value);
         let Some(&els) = k.get(i + 1) else {
             return self.ir.seq(&[a, semi]);
@@ -422,7 +437,7 @@ impl Fmt<'_> {
         let long = self.ir.seq(&[long, semi]);
         self.ir.no_flat(long);
         let Some(x) = simple else { return long };
-        let x = self.expr(x);
+        let x = self.flat_expr(x);
         let kw = self.ir.tok(self.lo(els));
         let one = self.ir.seq(&[
             lhs, SPACE, v, SPACE, pre, kw, SPACE, LBRACE, SPACE, x, SPACE, RBRACE, semi,
@@ -517,6 +532,38 @@ impl Fmt<'_> {
     }
 
     fn function(&mut self, id: Id, lo: u32) -> D {
+        let Some(b) = self.child(id, N::Block) else {
+            let head = self.fn_head(id, lo);
+            let s = self.tok(self.hi(id) - 1);
+            return self.ir.seq(&[head, s]);
+        };
+        // Comments before the `{` of the body
+        let empty = self.tree.children(b).next().is_none() && !self.has_pending(self.hi(b) - 1);
+        let plain = if empty {
+            None
+        } else {
+            self.plain_fn_head(id, lo, b)
+        };
+        let head = plain.unwrap_or_else(|| self.fn_head(id, lo));
+        let pre = self.pre(self.lo(b), false);
+        let clause = self
+            .child(id, N::Where)
+            .is_some_and(|w| self.tree.children(w).next().is_some());
+        let sep = if clause { HARD } else { SPACE };
+        if self.is_skipped(b) {
+            let d = self.raw(self.lo(b), self.hi(b), false);
+            return self.ir.seq(&[head, sep, pre, d]);
+        }
+        let mut bd = self.block_body(b);
+        if bd != RBRACE {
+            return self.ir.seq(&[head, sep, pre, LBRACE, bd]);
+        }
+        let (mark, mid) = self.ir.new_mark();
+        bd = self.ir.shut(mid);
+        self.ir.seq(&[mark, head, sep, pre, LBRACE, bd])
+    }
+    /// Everything before the body or the `;`.
+    pub(super) fn fn_head(&mut self, id: Id, lo: u32) -> D {
         let params = self.child(id, N::Params).unwrap();
         let g = self.child(id, N::GenericParams);
         let name_end = g.map_or(self.lo(params), |g| self.lo(g));
@@ -570,9 +617,10 @@ impl Fmt<'_> {
         let wc = self.where_comments(id);
         let r = self.ir.seq(&[r, wc]);
         let w = self.where_(id, body.is_some());
-        // Comments before the `{` of the body
+        // Not `has_pending`, because this may run after the body.
         let empty = body.is_some_and(|b| {
-            self.tree.children(b).next().is_none() && !self.has_pending(self.hi(b) - 1)
+            self.tree.children(b).next().is_none()
+                && self.t.flags[self.hi(b) as usize - 1] & COMMENT == 0
         });
         let w_own = w.map_or(NIL, |w| self.ir.seq(&[HARD, w]));
         let w_same = match w {
@@ -591,7 +639,7 @@ impl Fmt<'_> {
         } else {
             self.ir.seq(&[h, g, full_sig, r, w_same])
         };
-        let head = match one {
+        match one {
             None => full,
             Some(l) => {
                 let short = self.ir.seq(&[h, g, l, r, w_own]);
@@ -622,23 +670,7 @@ impl Fmt<'_> {
                     exp,
                 )
             }
-        };
-        let Some(b) = body else {
-            let s = self.tok(self.hi(id) - 1);
-            return self.ir.seq(&[head, s]);
-        };
-        let pre = self.pre(self.lo(b), false);
-        let sep = if w.is_some() { HARD } else { SPACE };
-        if self.is_skipped(b) {
-            let d = self.raw(self.lo(b), self.hi(b), false);
-            return self.ir.seq(&[head, sep, pre, d]);
         }
-        let mut bd = self.block_body(b);
-        let (mark, mid) = self.ir.new_mark();
-        if bd == RBRACE {
-            bd = self.ir.shut(mid);
-        }
-        self.ir.seq(&[mark, head, sep, pre, LBRACE, bd])
     }
 
     /// `trait`, `impl`, `mod` and `extern`: a header and items.
@@ -647,18 +679,15 @@ impl Fmt<'_> {
             // `mod a;`
             return self.range(id, lo, self.hi(id));
         };
+        if self.child(id, N::Where).is_none()
+            && let Some(h) = self.plain_header(id, lo, list)
+        {
+            let b = self.block_body(list);
+            return self.ir.seq(&[h, b]);
+        }
         let wh = self.child(id, N::Where);
-        let end = wh.map_or(self.lo(list), |w| self.lo(w));
         let is_impl = self.k(id) == N::Impl;
-        let head = match self.child(id, N::Bounds) {
-            Some(b) if self.k(id) == N::Trait => {
-                let h = self.head(id, lo, self.lo(b));
-                let b = self.bounds(b);
-                self.ir.seq(&[h, SPACE, b])
-            }
-            _ if is_impl => self.impl_head(id, lo, end),
-            _ => self.head(id, lo, end),
-        };
+        let head = self.container_head(id, lo, list);
         let empty =
             self.tree.children(list).next().is_none() && !self.has_pending(self.hi(list) - 1);
         let commented = wh.is_some_and(|w| self.comments_in(self.lo(w), self.lo(list) + 1));
@@ -693,22 +722,40 @@ impl Fmt<'_> {
             };
             return self.ir.seq(&[head, own, HARD, pre, LBRACE, b]);
         }
-        let pre = self.pre(self.lo(list), false);
+        let h = self.open_header(head, list);
         let b = self.block_body(list);
-        let br = if self.ir.a(head).can_break {
-            HARD
-        } else {
-            SPACE
-        };
-        let same = self.ir.seq(&[head, SPACE, pre, LBRACE]);
-        let h = if br == HARD {
-            let next = self.ir.seq(&[head, HARD, pre, LBRACE]);
-            let flat = self.ir.flat(same);
-            self.ir.choice_of(same, next, flat)
-        } else {
-            same
-        };
         self.ir.seq(&[h, b])
+    }
+    /// The header before `where` and `{`.
+    fn container_head(&mut self, id: Id, lo: u32, list: Id) -> D {
+        let end = self.child(id, N::Where).unwrap_or(list);
+        let end = self.lo(end);
+        match self.child(id, N::Bounds) {
+            Some(b) if self.k(id) == N::Trait => {
+                let h = self.head(id, lo, self.lo(b));
+                let b = self.bounds(b);
+                self.ir.seq(&[h, SPACE, b])
+            }
+            _ if self.k(id) == N::Impl => self.impl_head(id, lo, end),
+            _ => self.head(id, lo, end),
+        }
+    }
+    /// Adds the `{`.
+    fn open_header(&mut self, head: D, list: Id) -> D {
+        let pre = self.pre(self.lo(list), false);
+        let same = self.ir.seq(&[head, SPACE, pre, LBRACE]);
+        if !self.ir.a(head).can_break {
+            return same;
+        }
+        let next = self.ir.seq(&[head, HARD, pre, LBRACE]);
+        let flat = self.ir.flat(same);
+        self.ir.choice_of(same, next, flat)
+    }
+    /// A header without `where`, through the `{`.
+    pub(super) fn header_shapes(&mut self, id: Id, lo: u32) -> D {
+        let list = self.child(id, N::ItemList).unwrap();
+        let head = self.container_head(id, lo, list);
+        self.open_header(head, list)
     }
     fn impl_head(&mut self, id: Id, lo: u32, end: u32) -> D {
         let at = self.tree.elements(id).find_map(|e| match e {
@@ -807,14 +854,18 @@ impl Fmt<'_> {
     }
     fn field(&mut self, id: Id) -> D {
         self.with_attrs(id, |f, id, lo| {
-            let k = f.parts(id);
-            let ty = *k.iter().find(|&&c| f.k(c) != N::Vis).unwrap();
-            if f.tk(f.hi(ty)) == T::Eq && f.hi(ty) < f.hi(id) {
-                return f.range(id, lo, f.hi(id));
-            }
-            let name = f.head(id, lo, f.lo(ty));
-            f.assign(name, ty)
+            f.plain_field(id, lo)
+                .unwrap_or_else(|| f.field_shapes(id, lo))
         })
+    }
+    pub(super) fn field_shapes(&mut self, id: Id, lo: u32) -> D {
+        let k = self.parts(id);
+        let ty = *k.iter().find(|&&c| self.k(c) != N::Vis).unwrap();
+        if self.tk(self.hi(ty)) == T::Eq && self.hi(ty) < self.hi(id) {
+            return self.range(id, lo, self.hi(id));
+        }
+        let name = self.head(id, lo, self.lo(ty));
+        self.assign(name, ty)
     }
     fn tuple_fields(&mut self, id: Id) -> D {
         let n = self.tree.get(id);
@@ -1014,7 +1065,11 @@ impl Fmt<'_> {
         let comment = self.has_pending(self.lo(v));
         let eq = self.tok(self.hi(k[0]));
         let l = self.ir.seq(&[p, SPACE, ty, SPACE, eq]);
+        // `whole` below matters if this is about as wide as a line.
+        let exact = self.exact || self.ir.flat(l) > self.cfg.max_width / 2;
+        let old = std::mem::replace(&mut self.exact, exact);
         let same = self.assign(l, v);
+        self.exact = old;
         if comment {
             return self.ir.seq(&[same, semi]);
         }

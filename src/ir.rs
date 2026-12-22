@@ -4,6 +4,7 @@
 //! walks only the chosen layout, once, without lookahead or backtracking. See docs/design.md, 3.5.
 
 use crate::config::Config;
+use crate::fmt::Fmt;
 use crate::lexer::{CommentKind, T, Tokens};
 
 /// Number of a Doc. Children always have smaller numbers than their parent.
@@ -39,10 +40,12 @@ pub enum Kind {
         lo: u32,
         hi: u32,
     },
-    /// Like `Toks`, but it was not checked whether there is another shape if this one does not fit.
+    /// Like `Toks`, but `lazy` stands for other shapes, which are only built if this one does not
+    /// fit.
     Plain {
         lo: u32,
         hi: u32,
+        lazy: u32,
     },
     /// A string literal that spans lines.
     Tall(u32),
@@ -417,9 +420,14 @@ impl<'a> Ir<'a> {
             width_of(s)
         }
     }
-    pub fn plain(&mut self, lo: u32, hi: u32) -> D {
+    pub fn plain(&mut self, lo: u32, hi: u32, lazy: u32) -> D {
         let w = self.width(self.slice(lo, hi));
-        self.leaf(Kind::Plain { lo, hi }, w)
+        self.leaf(Kind::Plain { lo, hi, lazy }, w)
+    }
+    /// Tokens without gaps in between, none of them a string.
+    pub fn joined(&mut self, lo: u32, hi: u32) -> D {
+        let w = self.width(self.slice(lo, hi));
+        self.leaf(Kind::Toks { lo, hi }, w)
     }
     /// Pushes token `i`. Continues the previous span if the source already has the right
     /// spacing in between, so that runs like `pub fn name` become one leaf.
@@ -1115,8 +1123,7 @@ impl Printer {
     }
 }
 
-/// Returns `false` if a `Plain` did not fit.
-pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) -> bool {
+pub fn print(f: &mut Fmt, root: D, config: &Config, out: &mut Printed) {
     let width = config.max_width;
     let mut p = Printer {
         out: std::mem::take(&mut out.text).into_bytes(),
@@ -1133,9 +1140,9 @@ pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) -> bool {
     p.out.clear();
     p.toks.clear();
     p.comments.clear();
-    p.out.reserve(ir.src.len() + ir.src.len() / 8 + 64);
-    p.toks.reserve(ir.t.len() + ir.t.len() / 8);
-    let mut marks = vec![0u32; ir.marks as usize];
+    p.out.reserve(f.ir.src.len() + f.ir.src.len() / 8 + 64);
+    p.toks.reserve(f.ir.t.len() + f.ir.t.len() / 8);
+    let mut marks = vec![0u32; f.ir.marks as usize];
     let mut st = vec![Frame {
         d: root,
         flat: false,
@@ -1143,7 +1150,6 @@ pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) -> bool {
         ind: 0,
         tail: 0,
     }];
-    let mut fits = true;
     while let Some(Frame {
         d,
         flat,
@@ -1152,18 +1158,23 @@ pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) -> bool {
         tail,
     }) = st.pop()
     {
+        let ir = &f.ir;
         let a = &ir.attr[d as usize];
         match ir.kind[d as usize] {
             Kind::Nil => {}
             Kind::Space => p.space = true,
-            Kind::Toks { lo, hi } | Kind::Plain { lo, hi } => {
-                if matches!(ir.kind[d as usize], Kind::Plain { .. })
-                    && !flat
-                    && p.cur() + a.flat + tail > width
-                {
-                    fits = false;
-                    break;
-                }
+            Kind::Plain { lazy, .. } if !flat && p.cur() + a.head + tail > width => {
+                let d = f.expand(lazy);
+                marks.resize(f.ir.marks as usize, 0);
+                st.push(Frame {
+                    d,
+                    flat,
+                    force,
+                    ind,
+                    tail,
+                });
+            }
+            Kind::Toks { lo, hi } | Kind::Plain { lo, hi, .. } => {
                 p.toks.extend(lo..hi);
                 p.copy(
                     ir.src,
@@ -1449,7 +1460,6 @@ pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) -> bool {
         toks: p.toks,
         comments: p.comments,
     };
-    fits
 }
 
 /// Removes trailing whitespace, except the two or more spaces that mean a line break in doc

@@ -38,10 +38,12 @@ pub struct Fmt<'a> {
     closures: Vec<(D, D)>,
     /// Token ranges that may be reordered.
     pub reordered: Vec<(u32, u32)>,
-    /// Whether `plain` may be used.
-    shortcut: bool,
-    /// How many blocks the code is in.
-    depth: u32,
+    /// What the `Plain` leaves stand for.
+    lazy: Vec<plain::Lazy>,
+    /// The expression that starts at the start of a line, as a statement.
+    line: Id,
+    /// No leaves for fields and arguments, because the widths of their shapes are needed.
+    exact: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -67,6 +69,7 @@ pub struct Scratch {
     ir: Buffers,
     taken: Vec<bool>,
     memo: Vec<D>,
+    lazy: Vec<plain::Lazy>,
     pub printed: Printed,
     pub reordered: Vec<(u32, u32)>,
 }
@@ -76,22 +79,6 @@ pub fn build(src: &str, t: &Tokens, tree: &Tree, cfg: &Config, buf: &mut Scratch
     if is_skipped(src, t, tree, 0) {
         return false;
     }
-    // Deeply indented statements may turn out not to fit.
-    if !attempt(src, t, tree, cfg, buf, true) {
-        attempt(src, t, tree, cfg, buf, false);
-    }
-    true
-}
-
-/// `false` if a shortcut did not fit on its line.
-fn attempt(
-    src: &str,
-    t: &Tokens,
-    tree: &Tree,
-    cfg: &Config,
-    buf: &mut Scratch,
-    shortcut: bool,
-) -> bool {
     let mut taken = std::mem::take(&mut buf.taken);
     taken.clear();
     taken.resize(t.comments.len(), false);
@@ -100,6 +87,8 @@ fn attempt(
     memo.resize(tree.nodes.len(), 0);
     let mut reordered = std::mem::take(&mut buf.reordered);
     reordered.clear();
+    let mut lazy = std::mem::take(&mut buf.lazy);
+    lazy.clear();
     let mut f = Fmt {
         ir: Ir::new(src, t, cfg, std::mem::take(&mut buf.ir)),
         src,
@@ -114,16 +103,18 @@ fn attempt(
         closures: Vec::new(),
         arm_end: 0,
         reordered,
-        shortcut,
-        depth: 0,
+        lazy,
+        line: 0,
+        exact: false,
     };
     let root = f.file();
-    let ok = print(&f.ir, root, cfg, &mut buf.printed);
+    print(&mut f, root, cfg, &mut buf.printed);
     buf.ir = f.ir.into_buffers();
     buf.taken = f.taken;
     buf.memo = f.memo;
     buf.reordered = f.reordered;
-    ok
+    buf.lazy = f.lazy;
+    true
 }
 
 /// Is `rustfmt::skip` on it?
@@ -388,7 +379,24 @@ impl<'a> Fmt<'a> {
     /// Prints the node in source order with the default spacing.
     fn generic(&mut self, id: Id) -> D {
         let n = self.tree.get(id);
+        if n.hi == n.lo + 1 {
+            return self.tok(n.lo);
+        }
+        if self.is_path(id) {
+            let p = self.pre(n.lo, true);
+            let d = self.ir.joined(n.lo, n.hi);
+            return self.ir.seq(&[p, d]);
+        }
         self.range(id, n.lo, n.hi)
+    }
+    /// Is it a path without gaps and generic arguments?
+    fn is_path(&self, id: Id) -> bool {
+        let n = self.tree.get(id);
+        matches!(n.kind, N::Path | N::PathType | N::PathPat)
+            && (n.lo..n.hi).all(|i| {
+                (is_ident(self.tk(i)) || self.tk(i) == T::Colon)
+                    && (i + 1 == n.hi || self.joint(i))
+            })
     }
     /// The child nodes and tokens that are in `lo..hi`.
     fn range(&mut self, id: Id, lo: u32, hi: u32) -> D {

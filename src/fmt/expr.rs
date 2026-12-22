@@ -55,7 +55,7 @@ impl Fmt<'_> {
         self.memo[id as usize] = d;
         d
     }
-    fn expr_new(&mut self, id: Id, stmt: bool) -> D {
+    pub(super) fn expr_new(&mut self, id: Id, stmt: bool) -> D {
         use N::*;
         match self.k(id) {
             Call | MethodCall | FieldExpr | Try | Await => {
@@ -240,7 +240,7 @@ impl Fmt<'_> {
         }
     }
     /// A single argument that starts with brackets and is exempt from the width limit of one line.
-    fn is_nested_call(&self, id: Id) -> bool {
+    pub(super) fn is_nested_call(&self, id: Id) -> bool {
         let s = self.strip(id);
         match self.k(s) {
             N::MacroCall => !self.is_opaque_macro(s),
@@ -293,12 +293,23 @@ impl Fmt<'_> {
                 align: true,
             };
             let m = self.ir.mark();
-            self.vertical(&items, close, v, Self::item_expr);
+            self.vertical(&items, close, v, Self::item_leaf);
             let b = self.ir.cat(m);
             let c = self.tok(close);
             self.block_of(o, b, c)
         } else {
-            let docs = self.list_docs(&items, close, Self::item_expr);
+            // How the last item opens can matter for the whole list.
+            let last = match items {
+                [.., x] if items.len() == 1 || self.can_overflow(*x, items.len()) => *x,
+                _ => 0,
+            };
+            let docs = self.list_docs(&items, close, |f, x| {
+                if x == last {
+                    f.node(x)
+                } else {
+                    f.item_leaf(x)
+                }
+            });
             let c = self.tok(close);
             self.arglist(ArgList {
                 open: o,
@@ -316,8 +327,17 @@ impl Fmt<'_> {
         self.in_macro = old;
         d
     }
-    fn item_expr(&mut self, x: Id) -> D {
+    fn item_leaf(&mut self, x: Id) -> D {
+        if !self.exact
+            && let Some(d) = self.plain_expr(x)
+        {
+            return d;
+        }
         self.node(x)
+    }
+    /// An expression of which only the form on one line is used.
+    pub(super) fn flat_expr(&mut self, x: Id) -> D {
+        self.plain_expr(x).unwrap_or_else(|| self.expr(x))
     }
     fn arglist(&mut self, a: ArgList) -> D {
         let ArgList {
@@ -996,6 +1016,15 @@ impl Fmt<'_> {
         if self.k(id) == N::StructBase || k.is_empty() {
             return self.range(id, lo, self.hi(id));
         }
+        if !self.exact
+            && let Some(d) = self.plain_init(id, lo, k[0])
+        {
+            return d;
+        }
+        self.init_shapes(id, lo)
+    }
+    pub(super) fn init_shapes(&mut self, id: Id, lo: u32) -> D {
+        let k = self.parts(id);
         let name = self.toks(lo, self.lo(k[0]));
         let v = self.expr(k[0]);
         let same = self.ir.seq(&[name, SPACE, v]);
@@ -1185,9 +1214,7 @@ impl Fmt<'_> {
         let n = self.tree.get(id);
         let old = self.in_macro;
         let m = self.ir.mark();
-        self.depth += 1;
         self.statements(id, n.hi - 1);
-        self.depth -= 1;
         let b = self.ir.cat(m);
         self.in_macro = old;
         if b == NIL {
@@ -1233,7 +1260,7 @@ impl Fmt<'_> {
         let v = self.block(b);
         let v = self.ir.seq(&[head, v]);
         let Some(x) = simple else { return v };
-        let x = self.expr(x);
+        let x = self.flat_expr(x);
         let one = self.ir.seq(&[head, LBRACE, SPACE, x, SPACE, RBRACE]);
         self.ir.either(one, v)
     }
@@ -1256,13 +1283,18 @@ impl Fmt<'_> {
         let m = self.ir.mark();
         let mut x = id;
         let mut one = None;
+        let line = self.line == id;
         loop {
             let k = self.kids(x);
             let (cond, then) = (k[0], k[1]);
             let kw = self.tok(self.lo(x));
             self.ir.push(kw);
             self.ir.push(SPACE);
-            let c = self.expr(cond);
+            let c = if line || x != id {
+                self.flat_expr(cond)
+            } else {
+                self.expr(cond)
+            };
             let mark = self.header(m, c, then);
             let simple = if x == id
                 && !stmt
@@ -1320,7 +1352,7 @@ impl Fmt<'_> {
         let Some((kw, c, a, ed, b)) = one else {
             return v;
         };
-        let (a, b) = (self.expr(a), self.expr(b));
+        let (a, b) = (self.flat_expr(a), self.flat_expr(b));
         let o = self.ir.seq(&[
             kw, SPACE, c, SPACE, LBRACE, SPACE, a, SPACE, RBRACE, SPACE, ed, SPACE, LBRACE, SPACE,
             b, SPACE, RBRACE,
@@ -1340,16 +1372,14 @@ impl Fmt<'_> {
             N::While => {
                 self.push_tok(self.lo(id));
                 self.ir.push(SPACE);
-                self.expr(k[0])
+                self.header_expr(k[0], block)
             }
             _ => {
                 let kw = self.toks(self.lo(id), self.lo(k[0]));
                 self.ir.push(kw);
                 self.ir.push(SPACE);
-                let p = self.pat(k[0]);
-                let i = self.tok(self.hi(k[0]));
-                let l = self.ir.seq(&[p, SPACE, i]);
-                self.assign(l, k[1])
+                self.plain_for_head(id)
+                    .unwrap_or_else(|| self.for_head(id))
             }
         };
         let mark = self.header(m, head, block);
@@ -1367,12 +1397,28 @@ impl Fmt<'_> {
         }
         d
     }
+    /// The expression before a block whose header counts as a whole, unless a comment is in between.
+    fn header_expr(&mut self, x: Id, block: Id) -> D {
+        if self.has_pending(self.lo(block)) {
+            self.expr(x)
+        } else {
+            self.flat_expr(x)
+        }
+    }
+    /// `pattern in expression`
+    pub(super) fn for_head(&mut self, id: Id) -> D {
+        let k = self.kids(id);
+        let p = self.pat(k[0]);
+        let i = self.tok(self.hi(k[0]));
+        let l = self.ir.seq(&[p, SPACE, i]);
+        self.assign(l, k[1])
+    }
     fn match_expr(&mut self, id: Id) -> D {
         let k = self.kids(id);
         let m = self.ir.mark();
         self.push_tok(self.lo(id));
         self.ir.push(SPACE);
-        let v = self.expr(k[0]);
+        let v = self.header_expr(k[0], k[1]);
         self.header(m, v, k[1]);
         let h = self.ir.open_width(m);
         let b = self.arms(k[1]);
@@ -1421,7 +1467,11 @@ impl Fmt<'_> {
         let b = self.ir.indent(b);
         self.ir.seq(&[b, HARD, RBRACE])
     }
-    fn arm(&mut self, id: Id, _lo: u32, no_comma: bool) -> D {
+    fn arm(&mut self, id: Id, lo: u32, no_comma: bool) -> D {
+        self.plain_arm(id, lo)
+            .unwrap_or_else(|| self.arm_shapes(id, no_comma))
+    }
+    pub(super) fn arm_shapes(&mut self, id: Id, no_comma: bool) -> D {
         let k = self.parts(id);
         let mut lhs = self.pat(k[0]);
         let mut i = 1;
