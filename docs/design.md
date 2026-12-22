@@ -340,7 +340,7 @@ Apple M4 (10 cores), medians from `bench/run.py`.
 - **Short statements that are formatted already** become a single leaf (`src/fmt/plain.rs`). A quick look at the tree and the gaps between tokens decides whether the one-line form is certain to be the source text. Shapes for breaking are not built, on the assumption that the statement fits. If the printer finds one that does not, the file is formatted again without this shortcut, so the time stays linear.
 - Tokens that keep their spacing are joined into one leaf, so runs like `pub fn name` are copied in one piece.
 - Each thread keeps its buffers from one file to the next. Together with inline storage for short lists, hardly any memory is allocated per node.
-- The released binaries are built with a profile recorded while formatting this repository (`.github/workflows/release.yml`), which makes them about 10% faster than a plain `cargo build --release`. The table shows the plain build.
+- The released binaries for Linux and macOS are built with a profile recorded while formatting this repository (`.github/workflows/release.yml`), which makes them about 10% faster than a plain `cargo build --release`. The table shows the plain build.
 
 ## 7. wasm
 

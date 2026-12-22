@@ -20,7 +20,7 @@ jobs:
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, rustflags: -Clinker=rust-lld }
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, rustflags: -Clinker=rust-lld }
           # Without this, arf.exe needs the Visual C++ runtime to be installed.
-          - { target: aarch64-pc-windows-msvc, os: windows-11-arm, rustflags: -Ctarget-feature=+crt-static }
+          - { target: aarch64-pc-windows-msvc, os: windows-latest, rustflags: -Ctarget-feature=+crt-static }
           - { target: x86_64-pc-windows-msvc, os: windows-latest, rustflags: -Ctarget-feature=+crt-static }
     runs-on: ${{ matrix.os }}
     defaults:
@@ -36,10 +36,11 @@ jobs:
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - run: rustup toolchain install stable --profile minimal -c llvm-tools -t "$TARGET"
       # Formatting this repository once tells the compiler which code matters.
+      # On Windows, the instrumented build crashes and writes broken profiles.
       - name: Record a profile
+        if: runner.os != 'Windows'
         run: |
-          dir=$(cygpath -m "$PWD" 2>/dev/null || echo "$PWD")
-          RUSTFLAGS="$RUSTFLAGS -Cprofile-generate=$dir/pgo" \
+          RUSTFLAGS="$RUSTFLAGS -Cprofile-generate=$PWD/pgo" \
             cargo +stable build --release --locked --target "$TARGET" --target-dir pgo-build
           for width in 60 100; do
             "pgo-build/$TARGET/release/arf" format --check --config max_width=$width . >/dev/null || true
@@ -47,9 +48,10 @@ jobs:
           "$(rustc +stable --print sysroot)"/lib/rustlib/*/bin/llvm-profdata merge -o arf.profdata pgo
       - name: Build
         run: |
-          dir=$(cygpath -m "$PWD" 2>/dev/null || echo "$PWD")
-          RUSTFLAGS="$RUSTFLAGS -Cprofile-use=$dir/arf.profdata" \
-            cargo +stable build --release --locked --target "$TARGET"
+          if [ -f arf.profdata ]; then
+            RUSTFLAGS="$RUSTFLAGS -Cprofile-use=$PWD/arf.profdata"
+          fi
+          cargo +stable build --release --locked --target "$TARGET"
       - name: Pack
         run: |
           mkdir dist
