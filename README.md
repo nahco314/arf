@@ -21,7 +21,25 @@ arf format - < in.rs         # 標準入力から標準出力へ
 arf format --edition 2021 --config max_width=120 src/
 ```
 
-`rustfmt.toml` / `.rustfmt.toml` を読みます。対応している設定は `max_width`、`tab_spaces`、`hard_tabs`、`edition`、`style_edition` です。edition は指定がなければ 2024 で、`Cargo.toml` は読みません。`mod foo;` はたどらず、渡されたものだけを整形します。
+`mod foo;` はたどらず、渡されたものだけを整形します。
+
+## 設定
+
+`rustfmt.toml` / `.rustfmt.toml` を読みます。`--config` でも指定できます（`ignore` を除く）。名前と値は rustfmt と同じで、★は rustfmt では nightly 限定のものです。
+
+| 設定 | 既定 | 内容 |
+|---|---|---|
+| `max_width`、`tab_spaces`、`hard_tabs` | 100、4、false | 行の幅と字下げ |
+| `use_small_heuristics` | `Default` | 短い式を 1 行に置く基準。`Max` は幅に入る限り 1 行、`Off` は構造体と `if` を必ず開く |
+| `newline_style` | `Auto` | 改行コード。`Unix`、`Windows`、`Native` |
+| `ignore` ★ | なし | 整形しないファイル。`.gitignore` と同じ書き方（`*` `?` `**` `!`） |
+| `group_imports` ★ | `Preserve` | `StdExternalCrate` は `use` を標準・外部・自クレートに分ける。`One` は 1 つに集める |
+| `imports_granularity` ★ | `Preserve` | `use` をまとめる単位。`Crate`、`Module`、`Item`、`One` |
+| `use_field_init_shorthand` | false | `S { a: a }` を `S { a }` にする |
+| `format_code_in_doc_comments` ★ | false | doc コメントの中のコードも整形する |
+| `edition`、`style_edition` | 下記 | 構文と、スタイルの版 |
+
+edition は `--edition`、`Cargo.toml`（ワークスペースの継承を含む）、`rustfmt.toml` の順に見て、どこにもなければ 2024 です。
 
 ## 例
 

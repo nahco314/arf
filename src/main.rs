@@ -1,8 +1,10 @@
 use arf::config::{self, Config, Options};
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 const USAGE: &str = "\
@@ -101,43 +103,72 @@ fn parse_args() -> Result<Args, String> {
 /// 設定ファイルの探索をディレクトリごとに覚える。
 struct Configs<'a> {
     cli: &'a Options,
-    dirs: HashMap<PathBuf, Result<Config, ()>>,
-    files: HashMap<Option<PathBuf>, Result<Config, ()>>,
+    dirs: HashMap<PathBuf, Result<Dir, ()>>,
+    files: HashMap<PathBuf, Result<Rc<config::File>, ()>>,
+}
+
+/// あるディレクトリのファイルに使う設定。
+#[derive(Clone)]
+struct Dir {
+    /// 絶対パス。
+    path: PathBuf,
+    config: Config,
+    /// 設定ファイルと、それがあるディレクトリ。
+    file: Option<(PathBuf, Rc<config::File>)>,
+}
+
+impl Dir {
+    fn ignores(&self, name: &OsStr) -> bool {
+        self.file.as_ref().is_some_and(|(base, f)| {
+            let path = self.path.join(name);
+            path.strip_prefix(base).is_ok_and(|p| f.ignore.matches(p))
+        })
+    }
 }
 
 impl Configs<'_> {
-    fn get(&mut self, dir: &Path) -> Result<Config, ()> {
+    fn get(&mut self, dir: &Path) -> Result<Dir, ()> {
         if let Some(c) = self.dirs.get(dir) {
             return c.clone();
         }
-        let abs = std::path::absolute(dir).unwrap_or_else(|_| dir.into());
-        let file = config::find(&abs);
-        let cli = self.cli;
-        let c = self
-            .files
-            .entry(file)
-            .or_insert_with_key(|file| {
-                let mut base = Options::default();
-                if let Some(f) = file {
-                    let r = std::fs::read_to_string(f).map_err(|e| e.to_string());
-                    match r.and_then(|t| config::parse_file(&t)) {
-                        Ok((o, warnings)) => {
-                            base = o;
-                            for w in warnings {
-                                eprintln!("warning: {}: {w}", f.display());
-                            }
+        let d = self.load(dir);
+        self.dirs.insert(dir.into(), d.clone());
+        d
+    }
+    fn load(&mut self, dir: &Path) -> Result<Dir, ()> {
+        let path = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
+        let mut options = Options::default();
+        let mut file = None;
+        if let Some(f) = config::find(&path) {
+            let base = f.parent().unwrap_or(&path).to_path_buf();
+            let read = |f: &PathBuf| {
+                let r = std::fs::read_to_string(f).map_err(|e| e.to_string());
+                match r.and_then(|t| config::parse_file(&t)) {
+                    Ok(c) => {
+                        for w in &c.warnings {
+                            eprintln!("warning: {}: {w}", f.display());
                         }
-                        Err(e) => {
-                            eprintln!("error: {}: {e}", f.display());
-                            return Err(());
-                        }
+                        Ok(Rc::new(c))
+                    }
+                    Err(e) => {
+                        eprintln!("error: {}: {e}", f.display());
+                        Err(())
                     }
                 }
-                Ok(cli.or(&base).resolve())
-            })
-            .clone();
-        self.dirs.insert(dir.into(), c.clone());
-        c
+            };
+            let c = self.files.entry(f).or_insert_with_key(read).clone()?;
+            options = c.options.clone();
+            file = Some((base, c));
+        }
+        // `cargo fmt` は Cargo.toml の edition を引数で渡すので、設定ファイルより優先される
+        if self.cli.edition.is_none() {
+            options.edition = config::cargo_edition(&path).or(options.edition);
+        }
+        Ok(Dir {
+            path,
+            config: self.cli.or(&options).resolve(),
+            file,
+        })
     }
 }
 
@@ -245,7 +276,7 @@ fn run() -> u8 {
         files: HashMap::new(),
     };
     if args.stdin {
-        let Ok(config) = configs.get(Path::new(".")) else {
+        let Ok(Dir { config, .. }) = configs.get(Path::new(".")) else {
             return 2;
         };
         let mut bytes = Vec::new();
@@ -293,7 +324,8 @@ fn run() -> u8 {
             .filter(|d| !d.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         match configs.get(dir) {
-            Ok(c) => jobs.push((p, c)),
+            Ok(d) if d.ignores(p.file_name().unwrap_or_default()) => {}
+            Ok(d) => jobs.push((p, d.config)),
             Err(()) => code = 2,
         }
     }

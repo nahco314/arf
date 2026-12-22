@@ -1,6 +1,7 @@
 //! `use` `mod` `extern crate` の並べ替え。
 
 use super::*;
+use crate::config::GroupImports;
 use std::cmp::Ordering;
 
 pub(super) enum Seg<'a> {
@@ -211,11 +212,14 @@ impl<'a> Fmt<'a> {
         let mut n = 1;
         while n < items.len() && self.sortable(items[n]) == Some(k) {
             let lo = self.lo(items[n]);
-            // 前の行の続き、または直前の行にあるもの。間に入ってよいのは doc コメントだけ。
+            // 前の行の続き、または直前の行にあるもの。間に入ってよいのは doc コメントだけだが、
+            // `use` を分類するときは、直前のコメントを一緒に動かす。
+            let regroup = k == N::Use && self.cfg.group_imports != GroupImports::Preserve;
             let close = self.t.flags[lo as usize] & BLANK == 0
                 && self.t.comments_before(lo).all(|c| {
                     let c = &self.t.comments[c];
-                    c.flags & BLANK == 0 && (c.flags & NL == 0 || c.kind == CommentKind::OuterDoc)
+                    c.flags & BLANK == 0
+                        && (c.flags & NL == 0 || c.kind == CommentKind::OuterDoc || regroup)
                 });
             if !close {
                 break;

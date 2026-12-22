@@ -82,6 +82,19 @@ pub fn build(
     Some((print(&f.ir, root, cfg, hint), f.reordered))
 }
 
+/// `rustfmt::skip` が付いているか。
+pub(crate) fn is_skipped(src: &str, t: &Tokens, tree: &Tree, id: Id) -> bool {
+    tree.children(id)
+        .take_while(|&c| matches!(tree.kind(c), N::Attr | N::InnerAttr))
+        .any(|c| {
+            let n = tree.get(c);
+            (n.lo..n.hi).any(|i| {
+                t.text(src, i) == "rustfmt_skip"
+                    || t.text(src, i) == "rustfmt" && i + 3 < n.hi && t.text(src, i + 3) == "skip"
+            })
+        })
+}
+
 fn is_ident(k: T) -> bool {
     matches!(
         k,

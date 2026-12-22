@@ -170,6 +170,143 @@ def test_rustfmt_toml(b):
     eq(f.read_text(), "fn main() {\n   a();\n}\n", "コマンドラインの優先")
 
 
+def test_ignore(b):
+    b.write("rustfmt.toml", 'ignore = [\n    "/vendor", # 外部\n    "*_gen.rs",\n]\n')
+    names = ["vendor/a.rs", "src/x_gen.rs", "src/vendor/a.rs", "src/b.rs"]
+    files = [b.write(n, UGLY) for n in names]
+    eq(b("format", ".")[::2], (0, ""), "終了コードと stderr")
+    eq(b("format", "vendor/a.rs")[0], 0, "直接渡したとき")
+    eq([f.read_text() for f in files], [UGLY, UGLY, CLEAN, CLEAN], "除外したものと、それ以外")
+
+
+def test_cargo_edition(b):
+    src = "fn main() {\n    let async = 1;\n}\n"
+    f = b.write("old/src/main.rs", src)
+    b.write("Cargo.toml", '[workspace]\n[workspace.package]\nedition = "2015"\n')
+    for text in ('edition = "2015"', "edition.workspace = true", "edition = { workspace = true }", ""):
+        b.write("old/Cargo.toml", f'[package]\nname = "old"\n{text}\n')
+        eq(b("format", "--check", "old")[0], 0, f"Cargo.toml に {text!r}")
+    eq(b("format", "--edition", "2024", "old")[0], 2, "コマンドラインの優先")
+    b.write("old/Cargo.toml", '[package]\nedition = "2024"\n')
+    eq((b("format", "old")[0], f.read_text()), (2, src), "2024 では構文エラー")
+
+
+def config_case(b, config, src, expected):
+    eq(b("format", "--config", config, "-", stdin=src)[:2], (0, expected), config)
+    eq(b("format", "--config", config, "-", stdin=expected)[:2], (0, expected), f"{config} の冪等性")
+
+
+USES = """\
+// ライセンス
+use foo::z;
+use std::a::b;
+
+use crate::x::{self, y};
+// q の説明
+use foo::q;
+use std::a::b::c;
+use foo; // 行末
+pub use foo::k;
+#[cfg(x)]
+use foo::j;
+"""
+
+
+def test_group_imports(b):
+    config_case(b, "group_imports=StdExternalCrate", USES, """\
+// ライセンス
+use std::a::b;
+use std::a::b::c;
+
+use foo; // 行末
+#[cfg(x)]
+use foo::j;
+pub use foo::k;
+// q の説明
+use foo::q;
+use foo::z;
+
+use crate::x::{self, y};
+""")
+    config_case(b, "group_imports=One", "use b::x;\n\nuse std::a;\n\nuse crate::c;\n",
+                "use crate::c;\nuse b::x;\nuse std::a;\n")
+    # 見出しのコメントをまたがない
+    src = "use std::a;\n\n// 見出し\n\nuse alloc::b;\n"
+    config_case(b, "group_imports=StdExternalCrate", src, src)
+
+
+def test_imports_granularity(b):
+    src = "use a::b;\nuse a::b::{c, d::e};\nuse a::{f as g, h::{self}};\npub use a::i;\nuse j;\nuse j::k;\n"
+    for unit, expected in {
+        "Crate": "pub use a::i;\nuse a::{\n    b,\n    b::{c, d::e},\n    f as g,\n    h::{self},\n};\nuse j;\nuse j::k;\n",
+        "Module": "use a::b::c;\nuse a::b::d::e;\nuse a::h::{self};\npub use a::i;\nuse a::{b, f as g};\nuse j;\nuse j::k;\n",
+        "Item": "use a::b;\nuse a::b::c;\nuse a::b::d::e;\nuse a::f as g;\nuse a::h::{self};\npub use a::i;\nuse j;\nuse j::k;\n",
+    }.items():
+        config_case(b, f"imports_granularity={unit}", src, expected)
+    config_case(b, "imports_granularity=One", "use a::b;\nuse c;\nuse a::d;\n", "use {\n    a::{b, d},\n    c,\n};\n")
+    # 属性やコメントが付いたものはまとめない
+    src = "use a::b;\n#[cfg(x)]\nuse a::c;\nuse a::d; // d\n\n#[rustfmt::skip]\nuse a::{e};\n"
+    config_case(b, "imports_granularity=Crate", src, src)
+
+
+def test_use_field_init_shorthand(b):
+    src = "fn f() {\n    let x = S { a: a, b: c, d: /* d */ d };\n    let S { a: a } = x;\n    m!(S { a: a });\n}\n"
+    config_case(b, "use_field_init_shorthand=true,use_small_heuristics=Max", src, src.replace("S { a: a, b", "S { a, b"))
+
+
+def test_format_code_in_doc_comments(b):
+    config_case(b, "format_code_in_doc_comments=true", """\
+/// ```
+/// # fn hidden( ) {
+/// let x=1;
+///
+/// let s="a
+///   b";
+/// # }
+/// ```
+///
+/// - ```no_run
+///   if a { b( ); }
+///   ```
+///
+/// ```text
+/// let x=1;
+/// ```
+/// ```
+/// let broken=;
+/// ```
+fn f() {}
+""", """\
+/// ```
+/// # fn hidden( ) {
+/// let x = 1;
+///
+/// let s = "a
+///   b";
+/// # }
+/// ```
+///
+/// - ```no_run
+///   if a { b( ); }
+///   ```
+///
+/// ```text
+/// let x=1;
+/// ```
+/// ```
+/// let broken=;
+/// ```
+fn f() {}
+""")
+
+
+def test_newline_style(b):
+    for style, src, expected in (("Unix", b"fn a() {}\r\n", b"fn a() {}\n"), ("Windows", b"fn a() {}\n", b"fn a() {}\r\n")):
+        f = b.write("main.rs", src)
+        b("format", "--config", f"newline_style={style}", "main.rs")
+        eq(f.read_bytes(), expected, style)
+
+
 def test_edition(b):
     src = "fn main() {\n    let async = 1;\n}\n"
     eq(b("format", "--edition", "2015", "-", stdin=src)[:2], (0, src), "2015 では async は識別子")

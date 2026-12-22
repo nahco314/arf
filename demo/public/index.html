@@ -28,6 +28,7 @@ textarea { font-size: 16px; }
   <h1>arf</h1>
   <label>スタイル <select id="style"><option>2024<option>2021</select></label>
   <label>幅 <input id="width" type="number" value="100" min="20" max="400" inputmode="numeric"></label>
+  <label>use の整理 <select id="uses"><option value="">しない<option value="Preserve">分類<option value="Crate">分類してまとめる</select></label>
   <span id="status" role="status">読み込み中…</span>
 </header>
 <main>
@@ -72,8 +73,9 @@ async function run() {
   const src = $("in").value;
   const width = Math.min(400, Math.max(20, +$("width").value || 100));
   const t = performance.now();
+  const uses = $("uses").value && `,group_imports=StdExternalCrate,imports_granularity=${$("uses").value}`;
   let r;
-  try { r = format(`edition=2024,style_edition=${$("style").value},max_width=${width}`, src); }
+  try { r = format(`edition=2024,style_edition=${$("style").value},max_width=${width}${uses}`, src); }
   catch { x = await load(); return status("内部エラー（入力はそのままです）", true); }
   const ms = performance.now() - t;
   if (r.ok) { $("out").textContent = r.text; return status(`${r.text.split("\n").length - 1} 行を ${ms < 0.1 ? "0.1 ms 未満" : ms.toFixed(1) + " ms"} で整形`); }
@@ -82,7 +84,7 @@ async function run() {
   status(`${head.length} 行 ${head.at(-1).length + 1} 桁: ${msg}`, true);
 }
 x = await load();
-for (const id of ["in", "style", "width"]) $(id).addEventListener("input", run);
+for (const id of ["in", "style", "width", "uses"]) $(id).addEventListener("input", run);
 $("copy").onclick = async () => { await navigator.clipboard.writeText($("out").textContent); $("copy").textContent = "コピーしました"; setTimeout(() => $("copy").textContent = "コピー", 1200); };
 run();
 </script>

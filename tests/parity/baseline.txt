@@ -3,6 +3,8 @@ parity/comments
 parity/expressions
 parity/functions
 parity/hard_tabs
+parity/heuristics_max
+parity/heuristics_off
 parity/imports
 parity/items
 parity/macros
@@ -97,6 +99,12 @@ rustfmt-tests/src/tools/rustfmt/tests/source/configs/style_edition/overflow_deli
 rustfmt-tests/src/tools/rustfmt/tests/source/configs/style_edition/overflow_delim_expr_2015.rs#messy
 rustfmt-tests/src/tools/rustfmt/tests/source/configs/style_edition/overflow_delim_expr_2024.rs
 rustfmt-tests/src/tools/rustfmt/tests/source/configs/style_edition/overflow_delim_expr_2024.rs#messy
+rustfmt-tests/src/tools/rustfmt/tests/source/configs/use_small_heuristics/default.rs
+rustfmt-tests/src/tools/rustfmt/tests/source/configs/use_small_heuristics/default.rs#messy
+rustfmt-tests/src/tools/rustfmt/tests/source/configs/use_small_heuristics/max.rs
+rustfmt-tests/src/tools/rustfmt/tests/source/configs/use_small_heuristics/max.rs#messy
+rustfmt-tests/src/tools/rustfmt/tests/source/configs/use_small_heuristics/off.rs
+rustfmt-tests/src/tools/rustfmt/tests/source/configs/use_small_heuristics/off.rs#messy
 rustfmt-tests/src/tools/rustfmt/tests/source/const_generics.rs
 rustfmt-tests/src/tools/rustfmt/tests/source/const_generics.rs#messy
 rustfmt-tests/src/tools/rustfmt/tests/source/empty_file.rs#messy
@@ -503,6 +511,12 @@ rustfmt-tests/src/tools/rustfmt/tests/target/configs/style_edition/overflow_deli
 rustfmt-tests/src/tools/rustfmt/tests/target/configs/style_edition/overflow_delim_expr_2015.rs#messy
 rustfmt-tests/src/tools/rustfmt/tests/target/configs/style_edition/overflow_delim_expr_2024.rs
 rustfmt-tests/src/tools/rustfmt/tests/target/configs/style_edition/overflow_delim_expr_2024.rs#messy
+rustfmt-tests/src/tools/rustfmt/tests/target/configs/use_small_heuristics/default.rs
+rustfmt-tests/src/tools/rustfmt/tests/target/configs/use_small_heuristics/default.rs#messy
+rustfmt-tests/src/tools/rustfmt/tests/target/configs/use_small_heuristics/max.rs
+rustfmt-tests/src/tools/rustfmt/tests/target/configs/use_small_heuristics/max.rs#messy
+rustfmt-tests/src/tools/rustfmt/tests/target/configs/use_small_heuristics/off.rs
+rustfmt-tests/src/tools/rustfmt/tests/target/configs/use_small_heuristics/off.rs#messy
 rustfmt-tests/src/tools/rustfmt/tests/target/const-block-items.rs
 rustfmt-tests/src/tools/rustfmt/tests/target/const-block-items.rs#messy
 rustfmt-tests/src/tools/rustfmt/tests/target/const-generics.rs#messy

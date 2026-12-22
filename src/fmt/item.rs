@@ -232,16 +232,7 @@ impl Fmt<'_> {
         self.ir.seq(&[path, l])
     }
     pub(super) fn is_skipped(&self, id: Id) -> bool {
-        self.tree
-            .children(id)
-            .take_while(|&c| matches!(self.k(c), N::Attr | N::InnerAttr))
-            .any(|c| {
-                let (lo, hi) = (self.lo(c), self.hi(c));
-                (lo..hi).any(|i| self.text(i) == "rustfmt_skip")
-                    || (lo..hi).any(|i| {
-                        self.text(i) == "rustfmt" && i + 3 < hi && self.text(i + 3) == "skip"
-                    })
-            })
+        is_skipped(self.src, self.t, self.tree, id)
     }
 
     // ---- 文と item の並び ----

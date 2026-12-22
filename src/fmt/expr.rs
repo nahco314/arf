@@ -1263,7 +1263,7 @@ impl Fmt<'_> {
                 && !stmt
                 && k.len() == 3
                 && self.k(k[2]) == N::Block
-                && !self.has_let(cond)
+                && !(self.k(cond) == N::Binary && self.has_let(cond))
             {
                 self.simple_block(then).zip(self.simple_block(k[2]))
             } else {

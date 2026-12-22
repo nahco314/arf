@@ -20,7 +20,7 @@ from lib import rustlex  # noqa: E402
 
 RUST_VERSION = "1.100.1"
 RUSTFMT_VERSION = "rustfmt 1.11.0-stable"
-CONFIG_KEYS = {"max_width", "tab_spaces", "hard_tabs", "edition", "style_edition"}
+CONFIG_KEYS = {"max_width", "tab_spaces", "hard_tabs", "edition", "style_edition", "use_small_heuristics"}
 CACHE = TESTS / ".cache"
 TIMEOUT = 10
 
