@@ -3,12 +3,12 @@
 version = 4
 
 [[package]]
-name = "arf"
-version = "0.1.0"
-
-[[package]]
 name = "arf-demo"
 version = "0.0.0"
 dependencies = [
- "arf",
+ "arf-fmt",
 ]
+
+[[package]]
+name = "arf-fmt"
+version = "0.1.0"

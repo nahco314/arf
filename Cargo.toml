@@ -1,5 +1,5 @@
 [package]
-name = "arf"
+name = "arf-fmt"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
@@ -7,6 +7,22 @@ default-run = "arf"
 description = "A fast, robust Rust formatter that never gives up"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/nahco314/arf"
+readme = "README.md"
+keywords = ["formatter", "rustfmt", "format", "code-formatting", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+exclude = ["bench/", "demo/", "docs/", "tests/", "assets/", "install.sh", "install.ps1"]
+
+[lib]
+name = "arf"
+path = "src/lib.rs"
+
+[[bin]]
+name = "arf"
+path = "src/main.rs"
+
+[[bin]]
+name = "cargo-arf"
+path = "src/bin/cargo-arf.rs"
 
 [profile.release]
 lto = "fat"

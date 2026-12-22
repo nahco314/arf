@@ -155,8 +155,8 @@ curl -fsSL https://github.com/nahco314/arf/releases/latest/download/install.sh |
 # Windows (PowerShell)
 powershell -c "irm https://github.com/nahco314/arf/releases/latest/download/install.ps1 | iex"
 
-# From source (Rust 1.95+)
-cargo install --git https://github.com/nahco314/arf
+# From crates.io (Rust 1.95+)
+cargo install arf-fmt
 ```
 
 ## Usage
