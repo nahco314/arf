@@ -1101,7 +1101,7 @@ pub fn print(ir: &Ir, root: D, config: &Config, cap_hint: usize) -> Printed {
 }
 
 /// 行末の空白を落とす。doc コメントの、改行を表す 2 つ以上の空白は残す。
-fn trim_comment(s: &str, k: CommentKind) -> &str {
+pub(crate) fn trim_comment(s: &str, k: CommentKind) -> &str {
     if matches!(k, CommentKind::OuterDoc | CommentKind::InnerDoc) && s.ends_with("  ") {
         s
     } else {

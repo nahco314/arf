@@ -187,6 +187,8 @@ impl<'a> Fmt<'a> {
     pub(super) fn is_sole(&self, group: Id, items: &[Id]) -> bool {
         items.len() == 1
             && self.tk(self.lo(items[0])) != T::SelfLower
+            // `a::{::b}`
+            && !(self.tk(self.lo(items[0])) == T::Colon && self.tk(self.lo(group) - 1) == T::Colon)
             && !self.comments_in(self.lo(group), self.hi(group))
     }
     pub(super) fn sort_uses(&self, items: &[Id]) -> Vec<usize> {
