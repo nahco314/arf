@@ -8,7 +8,7 @@ A fast Rust formatter in rustfmt's style that does not give up on hard code.
 
 ## Why arf
 
-- **Fast.** `--check` on 1,091 files (500,000 lines) takes 64 ms; rustfmt takes 1.7 s. Deep nesting does not slow it down.
+- **Fast.** `--check` on 1,091 files (500,000 lines) takes 38 ms; rustfmt takes 1.7 s. Deep nesting does not slow it down.
 - **Never gives up.** A long string literal or a comment in an odd place makes rustfmt leave whole statements unformatted. arf formats everything around it.
 - **Never corrupts.** Before writing a file, arf checks that every token and comment is still there. On a syntax error it changes nothing.
 - **Standalone.** No rustc internals and no dependencies. It builds with stable Rust and runs in wasm.
@@ -69,7 +69,7 @@ Expect a small one-time diff (see [differences from rustfmt](#differences-from-r
 
 ## Editor setup
 
-Every editor that can pipe a buffer through a command can use `arf format -`.
+Every editor that can pipe a buffer through a command can use `arf format -`, or `arf format --stdin-filepath <path>` if it does not start the command in the directory of the file.
 
 **VS Code and other rust-analyzer clients** (`settings.json`):
 
@@ -86,8 +86,7 @@ require("conform").setup({
   formatters = {
     arf = {
       command = "arf",
-      args = { "format", "-" },
-      cwd = function(_, ctx) return ctx.dirname end,
+      args = { "format", "--stdin-filepath", "$FILENAME" },
     },
   },
   formatters_by_ft = { rust = { "arf" } },
@@ -107,12 +106,12 @@ formatter = { command = "arf", args = ["format", "-"] }
 ```json
 {
   "languages": {
-    "Rust": { "formatter": { "external": { "command": "arf", "arguments": ["format", "-"] } } }
+    "Rust": { "formatter": { "external": { "command": "arf", "arguments": ["format", "--stdin-filepath", "{buffer_path}"] } } }
   }
 }
 ```
 
-With stdin, the edition and `rustfmt.toml` are looked up from the working directory, and `ignore` does not apply.
+With `-`, the edition and `rustfmt.toml` are looked up from the working directory, and `ignore` does not apply. `--stdin-filepath` uses the path instead.
 
 ## Configuration
 
@@ -169,18 +168,18 @@ Medians from `bench/run.py` on an Apple M4.
 
 | Workload | arf | rustfmt | Ratio |
 |---|---|---|---|
-| one file with only `fn main() { return; }` | 3.1 ms | 19.7 ms | 6x |
-| one file of about 500 lines | 3.8 ms | 21.8 ms | 6x |
-| one file of about 100,000 lines | 78 ms | 414 ms | 5x |
-| `--check` on 1,091 files (500,000 lines) | 64 ms | 1,702 ms | 26x |
-| chain of 2,000 method calls | 5.6 ms | 337 ms | 60x |
-| function calls nested 500 deep | 3.9 ms | stopped after 30 s | |
+| one file with only `fn main() { return; }` | 3.6 ms | 20.9 ms | 6x |
+| one file of about 500 lines | 3.8 ms | 22.0 ms | 6x |
+| one file of about 100,000 lines | 52 ms | 486 ms | 9x |
+| `--check` on 1,091 files (500,000 lines) | 38 ms | 1,722 ms | 46x |
+| chain of 2,000 method calls | 4.8 ms | 332 ms | 69x |
+| function calls nested 500 deep | 4.5 ms | stopped after 30 s | |
 
 rustfmt runs on one thread; arf works on files in parallel.
 
 ## How it works
 
-A hand-written parser builds a flat syntax tree. The tree becomes a Prettier-style document in which every node knows its widths, computed once, bottom-up. The printer uses them to choose a layout without lookahead or backtracking, so formatting takes linear time and has no way to fail. The output is then lexed again and compared with the input before anything is written. Details are in [docs/design.md](docs/design.md).
+A hand-written parser builds a flat syntax tree. The tree becomes a Prettier-style document in which every node knows its widths, computed once, bottom-up. The printer uses them to choose a layout without lookahead or backtracking, so formatting takes linear time and has no way to fail. Before anything is written, the output is checked against the tokens and comments of the input. Details are in [docs/design.md](docs/design.md).
 
 ## Development
 

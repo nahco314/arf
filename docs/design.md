@@ -14,7 +14,7 @@ This document describes the implemented design. **[source]** marks claims checke
 | Complexity | None of parsing, IR construction, decisions and printing rebuilds a subtree (3.5) | |
 | Never giving up | Neither the IR nor the printer has a notion of failure. If breaking does not make code fit, it is printed overflowing | |
 | Doing better than rustfmt | Rules common to all syntax, derived from principles (3.6). No per-case special rules | `tests/better/principles.toml` |
-| Safety check | Every time, the output is lexed again and compared with the input | `src/verify.rs` |
+| Safety check | Before a changed file is written, the output is checked against the tokens and comments of the input | `src/verify.rs` |
 
 On 350,000 lines of real code formatted by rustfmt, the line match rate is 99.90% (3.8).
 
@@ -105,6 +105,7 @@ So that reparsing nested macros does not grow exponentially, ranges that failed 
 Doc = token | constant string | comment | verbatim range
     | line break (flat: nothing or a space / forced / blank line)
     | Concat(range of children) | Indent(child) | Fill(range of children)
+    | Row(items) | Column(items)                 // a list on one line / one item per line, sharing the items
     | Choice { one-line form, rule }              // the rule picks one candidate when it does not fit
     | Force(child) | Flat(child)                  // always break the outermost level / always flat
     | Mark, Brace, Else, Tail, Orphan, Shut       // placed by looking at the last output line (3.4)
@@ -118,10 +119,9 @@ Each Doc has the following attributes from the moment it is created. Each is com
 | `head` | Width of the first line when broken | Overflowing last argument, chains |
 | `open` | Width up to the first forced break, with the contents flat (`if cond {`, `f(a, \|x\| {`) | Right side of assignments |
 | `lines` | Number of lines when only the outermost level is broken | "5 lines or more" in chains |
-| `first` `rest` `last` | First line, longest middle line and last line width with every break point broken | Deciding whether some layout fits |
 | `can_break` | Whether there is anywhere to break | Whether overflow is unavoidable |
 
-For each child, `Concat` also precomputes, in one right-to-left pass, the width from just after it to the next line break. The printer passes this on as `tail` (the width that must follow on the same line), so forgetting to count `;`, ` {` or `)?` is structurally impossible.
+The printer pushes the children of a `Concat` from right to left, and on the way adds up the width from just after each child to the next line break. It passes this on as `tail` (the width that must follow on the same line), so forgetting to count `;`, ` {` or `)?` is structurally impossible.
 
 A **width cap** (60 for call arguments, 60 for chains, 18 for struct literals and so on) is expressed as "`flat = ∞` if exceeded". That it cannot go on one line is settled regardless of the column, so it propagates upwards and outer decisions stay O(1). The values are rustfmt's, and grow proportionally when `max_width` exceeds 100.
 
@@ -310,12 +310,12 @@ const a:
 
 ## 5. Output safety check
 
-Done in memory every time before writing (`src/verify.rs`).
+Done in memory whenever the output differs from the input (`src/verify.rs`). If nothing changed, nothing can be broken.
 
 1. The printer records the indices of the tokens and comments it prints. Every input token and comment must appear **exactly once**, in the original order except within ranges that may be reordered (`use` and `mod`).
-2. The output is lexed again and must give the recorded token sequence. Errors such as a string cut in the middle, `+=` split apart, or a line comment swallowing the code after it are caught here.
+2. The output must read back as the recorded token sequence. It is not lexed into a second token table: since a lexer always takes the longest token, it is enough to compare each expected token with the text and to check that what follows cannot extend it. Stretches that are the same in the input and the output are compared as a whole. Errors such as a string cut in the middle, `+=` split apart, or a line comment swallowing the code after it are caught here.
 
-The only things that may be dropped or added are `,` `;` `()` `{}` `|` `:` `<>`, empty `where` clauses, and the boundaries of merged `derive`s. On failure nothing is written and arf reports an internal error with exit code 2. The cost is 10–20% of the total: one lexing pass and a linear comparison.
+The only things that may be dropped or added are `,` `;` `()` `{}` `|` `:` `<>`, empty `where` clauses, and the boundaries of merged `derive`s. On failure nothing is written and arf reports an internal error with exit code 2. The cost is about 10% of the total for a file that changes everywhere, and next to nothing for a file that changes in a few places.
 
 Syntax trees are not compared. That `{}` and `()` are added and removed correctly is verified by comparing with rustfmt in the tests.
 
@@ -325,18 +325,22 @@ Apple M4 (10 cores), medians from `bench/run.py`.
 
 | Workload | arf | rustfmt | Ratio |
 |---|---|---|---|
-| one file with only `fn main() { return; }` | 3.1 ms | 19.7 ms | 6x |
-| one file of about 500 lines | 3.8 ms | 21.8 ms | 6x |
-| one file of about 100,000 lines | 78 ms | 414 ms | 5x |
-| `--check` on 1,091 files (500,000 lines) | 64 ms | 1,702 ms | 26x |
-| rewriting 1,091 files | 130 ms | 1,891 ms | 15x |
-| chain of 2,000 calls | 5.6 ms | 337 ms | 60x |
-| function calls 500 deep | 3.9 ms | stopped after 30 s | |
+| one file with only `fn main() { return; }` | 3.6 ms | 20.9 ms | 6x |
+| one file of about 500 lines | 3.8 ms | 22.0 ms | 6x |
+| one file of about 100,000 lines | 52 ms | 486 ms | 9x |
+| `--check` on 1,091 files (500,000 lines) | 38 ms | 1,722 ms | 46x |
+| rewriting 1,091 files | 117 ms | 1,953 ms | 17x |
+| chain of 2,000 calls | 4.8 ms | 332 ms | 69x |
+| function calls 500 deep | 4.5 ms | stopped after 30 s | |
 
 - Parallelism is per file, handing out large files first. `std::thread::scope` and one `AtomicUsize` are enough.
 - Only files that change are written, to a temporary file which then replaces the original.
 - The results of searching for config files and `Cargo.toml` are cached per directory.
 - No `unsafe` is used. When processing one file, formatting (IR construction and printing) takes a little more than half of the time.
+- **Short statements that are formatted already** become a single leaf (`src/fmt/plain.rs`). A quick look at the tree and the gaps between tokens decides whether the one-line form is certain to be the source text. Shapes for breaking are not built, on the assumption that the statement fits. If the printer finds one that does not, the file is formatted again without this shortcut, so the time stays linear.
+- Tokens that keep their spacing are joined into one leaf, so runs like `pub fn name` are copied in one piece.
+- Each thread keeps its buffers from one file to the next. Together with inline storage for short lists, hardly any memory is allocated per node.
+- The released binaries are built with a profile recorded while formatting this repository (`.github/workflows/release.yml`), which makes them about 10% faster than a plain `cargo build --release`. The table shows the plain build.
 
 ## 7. wasm
 
