@@ -27,8 +27,8 @@ pub fn rewrite(src: &str, t: &Tokens, tree: &Tree, cfg: &Config) -> Result<Optio
             N::File | N::ItemList | N::Block => old.uses(id, cfg, &mut edits),
             N::StructField if cfg.use_field_init_shorthand => {
                 if let Some(value) = old.shorthand(id) {
-                    let end = t.end[value as usize] as usize;
-                    edits.push((t.end[value as usize - 2] as usize..end, String::new()));
+                    let end = t.list[value as usize].end as usize;
+                    edits.push((t.list[value as usize - 2].end as usize..end, String::new()));
                 }
             }
             _ => {}
@@ -177,8 +177,8 @@ impl<'a> Source<'a> {
             && n.hi == i + 1
             && n.hi == f.hi
             && i >= f.lo + 2
-            && matches!(self.t.kind[i as usize], T::Ident | T::RawIdent)
-            && self.t.kind[i as usize - 1] == T::Colon
+            && matches!(self.t.list[i as usize].kind, T::Ident | T::RawIdent)
+            && self.t.list[i as usize - 1].kind == T::Colon
             && self.text(i) == self.text(i - 2)
             && !self.has_comment(i - 1..i + 1))
             .then_some(i)
@@ -218,7 +218,7 @@ impl<'a> Source<'a> {
     fn splits(&self, i: u32, cfg: &Config) -> bool {
         let own = self.own(i);
         let c = &self.t.comments;
-        let blank = self.t.flags[i as usize] & BLANK != 0;
+        let blank = self.t.list[i as usize].flags & BLANK != 0;
         if cfg.group_imports == GroupImports::Preserve {
             let above = !own.is_empty() && c[own.start].flags & BLANK != 0;
             return blank
@@ -247,11 +247,11 @@ impl<'a> Source<'a> {
         let after = self.t.comments_before(n.hi);
         let tail = after.start..self.own(n.hi).start;
         let start = match own.is_empty() {
-            true => self.t.start[n.lo as usize],
+            true => self.t.list[n.lo as usize].start,
             false => self.t.comments[own.start].start,
         };
         let end = match tail.is_empty() {
-            true => self.t.end[n.hi as usize - 1],
+            true => self.t.list[n.hi as usize - 1].end,
             false => self.t.comments[tail.end - 1].end,
         };
         let paths = self.paths(tree);
@@ -265,7 +265,7 @@ impl<'a> Source<'a> {
                 || self.has_comment(n.lo + 1..n.hi),
             vis: (self.tree.child(id, N::Vis)).map_or(String::new(), |v| {
                 let v = self.tree.get(v);
-                let r = self.t.start[v.lo as usize]..self.t.end[v.hi as usize - 1];
+                let r = self.t.list[v.lo as usize].start..self.t.list[v.hi as usize - 1].end;
                 format!("{} ", &self.src[r.start as usize..r.end as usize])
             }),
             paths: paths.unwrap_or_default(),
@@ -289,7 +289,7 @@ impl<'a> Source<'a> {
         let end = group.map_or(n.hi, |g| self.tree.get(g).lo);
         let depth = prefix.len();
         let mut i = n.lo;
-        if self.t.kind[i as usize] == T::Colon {
+        if self.t.list[i as usize].kind == T::Colon {
             global = "::";
             // `a::{::b}` parses, but expanding it gives a meaningless path
             if depth > 0 {
@@ -297,7 +297,7 @@ impl<'a> Source<'a> {
             }
         }
         while i < end {
-            match self.t.kind[i as usize] {
+            match self.t.list[i as usize].kind {
                 T::Colon => {}
                 T::As => {
                     let last = prefix.last_mut().unwrap();
@@ -637,8 +637,8 @@ fn lines_in_strings(text: &str) -> Option<std::collections::HashSet<usize>> {
     let mut out = std::collections::HashSet::new();
     let (mut line, mut at) = (0, 0);
     for i in 0..t.len() {
-        let (a, b) = (t.start[i] as usize, t.end[i] as usize);
-        if !matches!(t.kind[i], T::Str | T::RawStr) || !text[a..b].contains('\n') {
+        let (a, b) = (t.list[i].start as usize, t.list[i].end as usize);
+        if !matches!(t.list[i].kind, T::Str | T::RawStr) || !text[a..b].contains('\n') {
             continue;
         }
         line += text[at..a].matches('\n').count();

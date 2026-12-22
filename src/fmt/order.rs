@@ -223,7 +223,7 @@ impl<'a> Fmt<'a> {
             // between, but
             // when `use` items are grouped, the comments right before them move along.
             let regroup = k == N::Use && self.cfg.group_imports != GroupImports::Preserve;
-            let close = self.t.flags[lo as usize] & BLANK == 0
+            let close = self.t.list[lo as usize].flags & BLANK == 0
                 && self.t.comments_before(lo).all(|c| {
                     let c = &self.t.comments[c];
                     c.flags & BLANK == 0

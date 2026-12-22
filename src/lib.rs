@@ -30,6 +30,7 @@ pub struct Formatter {
 impl Formatter {
     pub fn format(&mut self, src: &str, config: &Config) -> Result<&str, Error> {
         self.read(src, config)?;
+        let has_cr = self.tokens.has_cr;
         let mut done = None;
         if rewrite::wanted(config)
             && let Some(new) = rewrite::rewrite(src, &self.tokens, &self.tree, config)?
@@ -48,12 +49,12 @@ impl Formatter {
             return Ok(out);
         }
         let crlf = match config.newline_style {
-            NewlineStyle::Auto => src.contains("\r\n"),
+            NewlineStyle::Auto => has_cr && src.contains("\r\n"),
             NewlineStyle::Native => cfg!(windows),
             NewlineStyle::Unix => false,
             NewlineStyle::Windows => true,
         };
-        if crlf || out.contains('\r') {
+        if has_cr {
             *out = out.replace("\r\n", "\n");
         }
         if crlf {

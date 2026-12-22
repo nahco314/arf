@@ -39,7 +39,7 @@ impl Fmt<'_> {
             N::ParenArgs => {
                 // `Fn(A, B) -> C`
                 let n = self.tree.get(id);
-                let close = self.t.pair[n.lo as usize];
+                let close = self.t.list[n.lo as usize].pair;
                 let items: Few<Id> = self
                     .tree
                     .children(id)

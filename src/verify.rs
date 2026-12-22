@@ -53,19 +53,19 @@ pub fn check(src: &str, t: &Tokens, p: &Printed, reordered: &[(u32, u32)]) -> Re
             continue;
         }
         if std::mem::replace(&mut seen[i as usize], true) {
-            return fail(t.start[i as usize], "a token was duplicated");
+            return fail(t.list[i as usize].start, "a token was duplicated");
         }
         if i < prev && !reordered.iter().any(|&(a, b)| a <= i && prev < b) {
-            return fail(t.start[i as usize], "tokens were reordered");
+            return fail(t.list[i as usize].start, "tokens were reordered");
         }
         prev = i;
     }
     for (i, _) in seen[..t.len() - 1].iter().enumerate().filter(|s| !s.1) {
         // A `where` without predicates is dropped.
         let empty_where =
-            t.kind[i] == T::Where && matches!(t.kind[i + 1], T::LBrace | T::Semi | T::Eq);
-        if !optional(t.kind[i]) && !empty_where && !joins_derives(src, t, i as u32) {
-            return fail(t.start[i], "a token was lost");
+            t.list[i].kind == T::Where && matches!(t.list[i + 1].kind, T::LBrace | T::Semi | T::Eq);
+        if !optional(t.list[i].kind) && !empty_where && !joins_derives(src, t, i as u32) {
+            return fail(t.list[i].start, "a token was lost");
         }
     }
     let mut seen = vec![false; t.comments.len()];
@@ -112,16 +112,19 @@ fn reads_back(src: &str, t: &Tokens, p: &Printed) -> Result<(), Error> {
             } else if optional_byte(c) || matches!(c, b'\t' | b'\r') {
                 pos += 1;
             } else {
-                return fail(t.start[i as usize], "the output differs from the input");
+                return fail(
+                    t.list[i as usize].start,
+                    "the output differs from the input",
+                );
             }
         };
         // Operators such as `+=` stay together.
         if pos != end && i > 0 && t.is_glued(i - 1) {
-            return fail(t.start[i as usize], "an operator was split");
+            return fail(t.list[i as usize].start, "an operator was split");
         }
         // Usually the output goes on like the input. The same bytes, read from the start of the same
         // token, are the same tokens and comments.
-        let at = t.start[i as usize] as usize;
+        let at = t.list[i as usize].start as usize;
         let shift = at.wrapping_sub(pos);
         if !same.0.contains(&at) || same.1 != shift {
             let n = common(&out[pos..], &src.as_bytes()[at..]);
@@ -130,7 +133,7 @@ fn reads_back(src: &str, t: &Tokens, p: &Printed) -> Result<(), Error> {
         let (mut last, mut next) = (i as usize, k);
         for j in i as usize + 1..t.len() {
             // `merges` looks at two more bytes.
-            if t.end[j] as usize + 2 > same.0.end {
+            if t.list[j].end as usize + 2 > same.0.end {
                 break;
             }
             while p.toks.get(next) == Some(&u32::MAX) {
@@ -139,7 +142,7 @@ fn reads_back(src: &str, t: &Tokens, p: &Printed) -> Result<(), Error> {
             if p.toks.get(next) == Some(&(j as u32)) {
                 next += 1;
                 (last, k) = (j, next);
-            } else if !optional(t.kind[j]) {
+            } else if !optional(t.list[j].kind) {
                 break;
             }
         }
@@ -155,7 +158,7 @@ fn reads_back(src: &str, t: &Tokens, p: &Printed) -> Result<(), Error> {
                 }
                 passed += 1;
             }
-            pos += t.end[last] as usize - at;
+            pos += t.list[last].end as usize - at;
             continue;
         }
         pos += len;
@@ -163,7 +166,7 @@ fn reads_back(src: &str, t: &Tokens, p: &Printed) -> Result<(), Error> {
             && !matches!(next, b' ' | b'\n' | b',' | b';' | b'(' | b')')
             && merges(src, t, i, next, out.get(pos + 1).copied().unwrap_or(0))
         {
-            return fail(t.start[i as usize], "two tokens were merged");
+            return fail(t.list[i as usize].start, "two tokens were merged");
         }
     }
     while let Some(&c) = out.get(pos) {
@@ -225,11 +228,11 @@ fn merges(src: &str, t: &Tokens, i: u32, next: u8, after: u8) -> bool {
     let text = t.text(src, i as u32).as_bytes();
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80;
     // Followed by the same byte in the input.
-    let same = src.as_bytes().get(t.end[i] as usize) == Some(&next);
-    match t.kind[i] {
+    let same = src.as_bytes().get(t.list[i].end as usize) == Some(&next);
+    match t.list[i].kind {
         T::Int if next == b'.' => {
             // `1.` is a float, but not in `x.1.y`.
-            let field = i > 0 && t.kind[i - 1] == T::Dot;
+            let field = i > 0 && t.list[i - 1].kind == T::Dot;
             !field && after != b'.' && (after.is_ascii_digit() || !word(after))
         }
         T::Float if next == b'.' => text.ends_with(b"."),

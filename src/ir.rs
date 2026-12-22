@@ -5,7 +5,7 @@
 
 use crate::config::Config;
 use crate::fmt::Fmt;
-use crate::lexer::{CommentKind, T, Tokens};
+use crate::lexer::{CommentKind, T, TALL, Tokens};
 
 /// Number of a Doc. Children always have smaller numbers than their parent.
 pub type D = u32;
@@ -317,7 +317,7 @@ impl<'a> Ir<'a> {
         let mut ir = Ir {
             src,
             t,
-            ascii: src.is_ascii(),
+            ascii: t.ascii,
             kind,
             attr,
             kids,
@@ -402,12 +402,8 @@ impl<'a> Ir<'a> {
     /// Just the token, ignoring comments.
     pub fn tok(&mut self, i: u32) -> D {
         let s = self.t.text(self.src, i);
-        if matches!(self.t.kind[i as usize], T::Str | T::RawStr) {
-            let d = self.text(Kind::Tall(i), s);
-            if self.flat(d) < INF {
-                self.kind[d as usize] = Kind::Toks { lo: i, hi: i + 1 };
-            }
-            return d;
+        if self.t.list[i as usize].flags & TALL != 0 {
+            return self.text(Kind::Tall(i), s);
         }
         let w = self.width(s);
         self.leaf(Kind::Toks { lo: i, hi: i + 1 }, w)
@@ -435,10 +431,13 @@ impl<'a> Ir<'a> {
         if self.span != NIL
             && let Kind::Toks { hi, .. } = &mut self.kind[self.span as usize]
             && *hi == i
-            && self.t.kind[i as usize] != T::Str
-            && self.t.kind[i as usize] != T::RawStr
+            && self.t.list[i as usize].kind != T::Str
+            && self.t.list[i as usize].kind != T::RawStr
         {
-            let (end, start) = (self.t.end[i as usize - 1], self.t.start[i as usize]);
+            let (end, start) = (
+                self.t.list[i as usize - 1].end,
+                self.t.list[i as usize].start,
+            );
             let spaced = self.stack[self.stack.len() - 1] == SPACE;
             let same = match spaced {
                 true => start == end + 1 && self.src.as_bytes()[end as usize] == b' ',
@@ -804,7 +803,8 @@ impl<'a> Ir<'a> {
         }
     }
     fn slice(&self, lo: u32, hi: u32) -> &'a str {
-        &self.src[self.t.start[lo as usize] as usize..self.t.end[hi as usize - 1] as usize]
+        &self.src
+            [self.t.list[lo as usize].start as usize..self.t.list[hi as usize - 1].end as usize]
     }
 }
 
@@ -1178,8 +1178,8 @@ pub fn print(f: &mut Fmt, root: D, config: &Config, out: &mut Printed) {
                 p.toks.extend(lo..hi);
                 p.copy(
                     ir.src,
-                    ir.t.start[lo as usize],
-                    ir.t.end[hi as usize - 1],
+                    ir.t.list[lo as usize].start,
+                    ir.t.list[hi as usize - 1].end,
                     a.head,
                 )
             }
@@ -1213,8 +1213,8 @@ pub fn print(f: &mut Fmt, root: D, config: &Config, out: &mut Printed) {
             Kind::Raw { lo, hi, shift } => {
                 p.toks.extend(lo..hi);
                 let (s, e) = (
-                    ir.t.start[lo as usize] as usize,
-                    ir.t.end[hi as usize - 1] as usize,
+                    ir.t.list[lo as usize].start as usize,
+                    ir.t.list[hi as usize - 1].end as usize,
                 );
                 for i in lo..hi {
                     if i > lo {
@@ -1224,11 +1224,11 @@ pub fn print(f: &mut Fmt, root: D, config: &Config, out: &mut Printed) {
                 let text = &ir.src[s..e];
                 if shift && a.lines > 1 {
                     let strings: Vec<_> = (lo..hi)
-                        .filter(|&i| matches!(ir.t.kind[i as usize], T::Str | T::RawStr))
+                        .filter(|&i| matches!(ir.t.list[i as usize].kind, T::Str | T::RawStr))
                         .map(|i| {
                             (
-                                ir.t.start[i as usize] as usize,
-                                ir.t.end[i as usize] as usize,
+                                ir.t.list[i as usize].start as usize,
+                                ir.t.list[i as usize].end as usize,
                             )
                         })
                         .collect();

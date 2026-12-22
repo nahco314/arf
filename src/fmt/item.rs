@@ -36,7 +36,7 @@ impl Fmt<'_> {
             while j < attrs.len()
                 && self.is_derive(attrs[j - 1])
                 && self.is_derive(attrs[j])
-                && self.t.flags[self.lo(attrs[j]) as usize] & (BLANK | COMMENT) == 0
+                && self.t.list[self.lo(attrs[j]) as usize].flags & (BLANK | COMMENT) == 0
             {
                 j += 1;
             }
@@ -86,7 +86,7 @@ impl Fmt<'_> {
         if !self.is_meta(body, n.hi - 1) {
             let d = self.toks(n.lo, body);
             // If an attribute is not understood and spans lines, it stays as it is
-            let multi = (body + 1..n.hi).any(|i| self.t.flags[i as usize] & NL != 0);
+            let multi = (body + 1..n.hi).any(|i| self.t.list[i as usize].flags & NL != 0);
             let b = if multi {
                 self.raw(body, n.hi, false)
             } else {
@@ -127,14 +127,14 @@ impl Fmt<'_> {
         }
         match self.tk(i) {
             T::Eq => i + 2 == hi && is_lit(self.tk(i + 1)),
-            T::LParen if self.t.pair[i as usize] == hi - 1 => {
+            T::LParen if self.t.list[i as usize].pair == hi - 1 => {
                 self.meta_items(i).iter().all(|&(a, b)| self.is_meta(a, b))
             }
             _ => false,
         }
     }
     fn meta_items(&self, open: u32) -> Vec<(u32, u32)> {
-        let close = self.t.pair[open as usize];
+        let close = self.t.list[open as usize].pair;
         let mut v = Vec::new();
         let (mut i, mut a) = (open + 1, open + 1);
         while i < close {
@@ -143,7 +143,7 @@ impl Fmt<'_> {
                     v.push((a, i));
                     a = i + 1;
                 }
-                T::LParen | T::LBrack | T::LBrace => i = self.t.pair[i as usize],
+                T::LParen | T::LBrack | T::LBrace => i = self.t.list[i as usize].pair,
                 _ => {}
             }
             i += 1;
@@ -297,7 +297,7 @@ impl Fmt<'_> {
             .rev()
             .take_while(|&c| self.t.comments[c].kind == CommentKind::OuterDoc)
             .count();
-        let mut flags = self.t.flags[lo as usize];
+        let mut flags = self.t.list[lo as usize].flags;
         for c in r.start..r.end - doc {
             let x = self.t.comments[c];
             self.ir.push(if x.flags & NL == 0 && !*first {
@@ -503,7 +503,7 @@ impl Fmt<'_> {
             }
         }
         // Trailing comment of the last predicate
-        if self.t.flags[close as usize] & NL != 0 || self.has_own(close) {
+        if self.t.list[close as usize].flags & NL != 0 || self.has_own(close) {
             for c in self.pending(close) {
                 if self.t.comments[c].flags & NL != 0 {
                     break;
@@ -620,7 +620,7 @@ impl Fmt<'_> {
         // Not `has_pending`, because this may run after the body.
         let empty = body.is_some_and(|b| {
             self.tree.children(b).next().is_none()
-                && self.t.flags[self.hi(b) as usize - 1] & COMMENT == 0
+                && self.t.list[self.hi(b) as usize - 1].flags & COMMENT == 0
         });
         let w_own = w.map_or(NIL, |w| self.ir.seq(&[HARD, w]));
         let w_same = match w {

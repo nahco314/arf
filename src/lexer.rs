@@ -24,6 +24,8 @@ pub const BLANK: u8 = 2;
 pub const COMMENT: u8 = 4;
 /// The next token follows without a gap.
 pub const JOINT: u8 = 8;
+/// A string literal that spans lines.
+pub const TALL: u8 = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CommentKind {
@@ -53,48 +55,57 @@ pub struct Error {
     pub msg: String,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Token {
+    pub start: u32,
+    pub end: u32,
+    /// The matching bracket, or 0 for anything else.
+    pub pair: u32,
+    pub kind: T,
+    pub flags: u8,
+}
+
 #[derive(Default)]
 pub struct Tokens {
-    pub kind: Vec<T>,
-    pub flags: Vec<u8>,
-    pub start: Vec<u32>,
-    pub end: Vec<u32>,
-    /// The matching bracket, or 0 for anything else.
-    pub pair: Vec<u32>,
+    pub list: Vec<Token>,
     pub comments: Vec<Comment>,
     /// End of the `#!` line or the frontmatter.
     pub prologue: u32,
+    /// Is the whole source ASCII?
+    pub ascii: bool,
+    /// Is there a carriage return anywhere in the source?
+    pub has_cr: bool,
+    /// Is there a `<-` that is not in a comment or a string?
+    pub has_larrow: bool,
 }
 
 impl Tokens {
     fn clear(&mut self) {
-        self.kind.clear();
-        self.flags.clear();
-        self.start.clear();
-        self.end.clear();
-        self.pair.clear();
+        self.list.clear();
         self.comments.clear();
         self.prologue = 0;
+        self.has_larrow = false;
     }
     pub fn len(&self) -> usize {
-        self.kind.len()
+        self.list.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.kind.len() <= 1
+        self.list.len() <= 1
     }
     pub fn text<'a>(&self, src: &'a str, i: u32) -> &'a str {
-        &src[self.start[i as usize] as usize..self.end[i as usize] as usize]
+        let t = &self.list[i as usize];
+        &src[t.start as usize..t.end as usize]
     }
     /// In 2015, `async` and `await` are identifiers.
     pub fn demote_async(&mut self) {
         use T::*;
-        for i in 0..self.kind.len() - 1 {
-            let next = self.kind[i + 1];
-            if self.kind[i] == Await
-                || self.kind[i] == Async
+        for i in 0..self.list.len() - 1 {
+            let next = self.list[i + 1].kind;
+            if self.list[i].kind == Await
+                || self.list[i].kind == Async
                     && !matches!(next, Fn | Unsafe | Extern | LBrace | Move | Pipe)
             {
-                self.kind[i] = Ident;
+                self.list[i].kind = Ident;
             }
         }
     }
@@ -103,25 +114,29 @@ impl Tokens {
     pub fn is_glued(&self, i: u32) -> bool {
         use T::*;
         let i = i as usize;
-        self.flags[i] & JOINT != 0
-            && match (self.kind[i], self.kind[i + 1]) {
+        self.list[i].flags & JOINT != 0
+            && match (self.list[i].kind, self.list[i + 1].kind) {
                 (
                     Eq | Plus | Minus | Star | Slash | Percent | Caret | Amp | Pipe | Bang
                     | Lt | Dot,
                     Eq,
                 ) => true,
                 (Eq | Minus, Gt) | (Dot, Dot) => true,
-                (Colon, Colon) => self.flags[i + 1] & JOINT == 0 || self.kind[i + 2] != Colon,
+                (Colon, Colon) => {
+                    self.list[i + 1].flags & JOINT == 0 || self.list[i + 2].kind != Colon
+                }
                 _ => false,
             }
     }
     pub fn is_larrow(&self, i: u32) -> bool {
         let i = i as usize;
-        self.kind[i] == T::Lt && self.flags[i] & JOINT != 0 && self.kind[i + 1] == T::Minus
+        self.list[i].kind == T::Lt
+            && self.list[i].flags & JOINT != 0
+            && self.list[i + 1].kind == T::Minus
     }
     /// The comments right before token `i`.
     pub fn comments_before(&self, i: u32) -> std::ops::Range<usize> {
-        if self.flags[i as usize] & COMMENT == 0 {
+        if self.list[i as usize].flags & COMMENT == 0 {
             return 0..0;
         }
         let lo = self.comments.partition_point(|c| c.before < i);
@@ -163,52 +178,122 @@ static CLASS: [u8; 256] = {
     t
 };
 
-fn keyword(s: &[u8]) -> T {
-    if s.len() > 8 || s.len() < 2 {
-        return if s == b"_" { T::Underscore } else { T::Ident };
+#[rustfmt::skip]
+const KEYWORDS: [(&[u8], T); 38] = [
+    (b"as", T::As),
+    (b"break", T::Break),
+    (b"const", T::Const),
+    (b"continue", T::Continue),
+    (b"crate", T::Crate),
+    (b"else", T::Else),
+    (b"enum", T::Enum),
+    (b"extern", T::Extern),
+    (b"false", T::False),
+    (b"fn", T::Fn),
+    (b"for", T::For),
+    (b"if", T::If),
+    (b"impl", T::Impl),
+    (b"in", T::In),
+    (b"let", T::Let),
+    (b"loop", T::Loop),
+    (b"match", T::Match),
+    (b"mod", T::Mod),
+    (b"move", T::Move),
+    (b"mut", T::Mut),
+    (b"pub", T::Pub),
+    (b"ref", T::Ref),
+    (b"return", T::Return),
+    (b"self", T::SelfLower),
+    (b"Self", T::SelfUpper),
+    (b"static", T::Static),
+    (b"struct", T::Struct),
+    (b"super", T::Super),
+    (b"trait", T::Trait),
+    (b"true", T::True),
+    (b"type", T::Type),
+    (b"unsafe", T::Unsafe),
+    (b"use", T::Use),
+    (b"where", T::Where),
+    (b"while", T::While),
+    (b"async", T::Async),
+    (b"await", T::Await),
+    (b"dyn", T::Dyn),
+];
+/// Finds a perfect place in `KEYWORD_AT` for every keyword.
+const KEYWORD_HASH: u64 = 0x1622bd795fec898f;
+static KEYWORD_AT: [(u64, T); 128] = {
+    let mut t = [(0, T::Ident); 128];
+    let mut i = 0;
+    while i < KEYWORDS.len() {
+        let (s, kind) = KEYWORDS[i];
+        let mut word = 0;
+        let mut k = 0;
+        while k < s.len() {
+            word |= (s[k] as u64) << (8 * k);
+            k += 1;
+        }
+        let at = (word.wrapping_mul(KEYWORD_HASH) >> 57) as usize;
+        assert!(t[at].0 == 0);
+        t[at] = (word, kind);
+        i += 1;
     }
-    match s {
-        b"as" => T::As,
-        b"break" => T::Break,
-        b"const" => T::Const,
-        b"continue" => T::Continue,
-        b"crate" => T::Crate,
-        b"else" => T::Else,
-        b"enum" => T::Enum,
-        b"extern" => T::Extern,
-        b"false" => T::False,
-        b"fn" => T::Fn,
-        b"for" => T::For,
-        b"if" => T::If,
-        b"impl" => T::Impl,
-        b"in" => T::In,
-        b"let" => T::Let,
-        b"loop" => T::Loop,
-        b"match" => T::Match,
-        b"mod" => T::Mod,
-        b"move" => T::Move,
-        b"mut" => T::Mut,
-        b"pub" => T::Pub,
-        b"ref" => T::Ref,
-        b"return" => T::Return,
-        b"self" => T::SelfLower,
-        b"Self" => T::SelfUpper,
-        b"static" => T::Static,
-        b"struct" => T::Struct,
-        b"super" => T::Super,
-        b"trait" => T::Trait,
-        b"true" => T::True,
-        b"type" => T::Type,
-        b"unsafe" => T::Unsafe,
-        b"use" => T::Use,
-        b"where" => T::Where,
-        b"while" => T::While,
-        b"async" => T::Async,
-        b"await" => T::Await,
-        b"dyn" => T::Dyn,
-        _ => T::Ident,
+    t
+};
+/// The kind of the word `b[lo..hi]`.
+#[inline]
+fn keyword(b: &[u8], lo: usize, hi: usize) -> T {
+    let n = hi - lo;
+    if n > 8 {
+        return T::Ident;
     }
+    if n == 1 {
+        return if b[lo] == b'_' {
+            T::Underscore
+        } else {
+            T::Ident
+        };
+    }
+    let word = match b[lo..].first_chunk::<8>() {
+        Some(x) => u64::from_le_bytes(*x) & (u64::MAX >> (64 - 8 * n)),
+        None => b[lo..hi].iter().rev().fold(0, |w, &c| w << 8 | c as u64),
+    };
+    let (key, kind) = KEYWORD_AT[(word.wrapping_mul(KEYWORD_HASH) >> 57) as usize];
+    if key == word { kind } else { T::Ident }
 }
+
+/// The tokens that are always a single character.
+static PUNCTUATION: [T; 128] = {
+    let mut t = [T::Eof; 128];
+    let list = [
+        (b';', T::Semi),
+        (b',', T::Comma),
+        (b'.', T::Dot),
+        (b':', T::Colon),
+        (b'=', T::Eq),
+        (b'!', T::Bang),
+        (b'<', T::Lt),
+        (b'>', T::Gt),
+        (b'-', T::Minus),
+        (b'+', T::Plus),
+        (b'*', T::Star),
+        (b'/', T::Slash),
+        (b'%', T::Percent),
+        (b'^', T::Caret),
+        (b'&', T::Amp),
+        (b'|', T::Pipe),
+        (b'@', T::At),
+        (b'#', T::Hash),
+        (b'?', T::Question),
+        (b'~', T::Tilde),
+        (b'\\', T::Backslash),
+    ];
+    let mut i = 0;
+    while i < list.len() {
+        t[list[i].0 as usize] = list[i].1;
+        i += 1;
+    }
+    t
+};
 
 struct Lexer<'a> {
     src: &'a str,
@@ -245,12 +330,15 @@ pub fn lex_into(src: &str, out: &mut Tokens) -> R<()> {
         out,
         open: Vec::new(),
     };
-    let cap = src.len() / 4 + 16;
-    lx.out.kind.reserve(cap);
-    lx.out.flags.reserve(cap);
-    lx.out.start.reserve(cap);
-    lx.out.end.reserve(cap);
-    lx.out.pair.reserve(cap);
+    lx.out.list.reserve(src.len() / 4 + 16);
+    let any = lx.b.chunks(64).fold((0, false), |(all, cr), x| {
+        let (a, c) = x
+            .iter()
+            .fold((0, false), |(a, c), &b| (a | b, c | (b == b'\r')));
+        (all | a, cr | c)
+    });
+    lx.out.ascii = any.0 < 0x80;
+    lx.out.has_cr = any.1;
     lx.prologue()?;
     lx.run()
 }
@@ -312,76 +400,95 @@ impl<'a> Lexer<'a> {
 
     #[inline]
     fn push(&mut self, kind: T, flags: u8, start: usize) {
-        self.out.kind.push(kind);
-        self.out.flags.push(flags);
-        self.out.start.push(start as u32);
-        self.out.end.push(self.pos as u32);
-        self.out.pair.push(0);
+        self.out.list.push(Token {
+            start: start as u32,
+            end: self.pos as u32,
+            pair: 0,
+            kind,
+            flags,
+        });
     }
 
     fn run(&mut self) -> R<()> {
         loop {
-            // Whitespace and comments
-            let mut flags = 0u8;
-            let gap = self.pos;
-            let mut nls = 0u32;
-            loop {
-                match self.at(self.pos) {
-                    b'\n' => {
-                        nls += 1;
-                        self.pos += 1;
-                        while self.b[self.pos..].starts_with(b"    ") {
-                            self.pos += 4;
-                        }
-                    }
-                    b' ' | b'\t' | b'\r' | 0x0b | 0x0c => self.pos += 1,
-                    b'/' if matches!(self.at(self.pos + 1), b'/' | b'*') => {
-                        let mut cf = 0;
-                        if nls > 0 || self.pos == 0 {
-                            cf |= NL;
-                        }
-                        if nls > 1 {
-                            cf |= BLANK;
-                        }
-                        nls = 0;
-                        self.comment(cf)?;
-                        flags |= COMMENT;
-                    }
-                    0xc2 | 0xe2 => {
-                        // U+0085, U+200E, U+200F, U+2028, U+2029
-                        let c = self.src[self.pos..].chars().next().unwrap();
-                        if matches!(
-                            c,
-                            '\u{85}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
-                        ) {
-                            self.pos += c.len_utf8();
-                        } else {
-                            break;
-                        }
-                    }
-                    _ => break,
+            // Usually there is one space or nothing.
+            let mut flags = 0;
+            if self.at(self.pos) == b' ' {
+                self.pos += 1;
+            } else if let Some(t) = self.out.list.last_mut() {
+                t.flags |= JOINT;
+            }
+            let c = self.at(self.pos);
+            if c <= b' ' || c == b'/' || c >= 0x80 {
+                let gap = self.pos;
+                flags = self.gap()?;
+                if gap != self.pos
+                    && let Some(t) = self.out.list.last_mut()
+                {
+                    t.flags &= !JOINT;
                 }
-            }
-            if nls > 0 {
-                flags |= NL;
-            }
-            if nls > 1 {
-                flags |= BLANK;
-            }
-            if gap == self.pos
-                && let Some(f) = self.out.flags.last_mut()
-            {
-                *f |= JOINT;
-            }
-            if self.pos >= self.b.len() {
-                self.push(T::Eof, flags, self.pos);
-                if let Some(&o) = self.open.last() {
-                    return err(self.out.start[o as usize] as usize, "unclosed delimiter");
+                if self.pos >= self.b.len() {
+                    self.push(T::Eof, flags, self.pos);
+                    if let Some(&o) = self.open.last() {
+                        return err(
+                            self.out.list[o as usize].start as usize,
+                            "unclosed delimiter",
+                        );
+                    }
+                    return Ok(());
                 }
-                return Ok(());
             }
             self.token(flags)?;
         }
+    }
+    /// Skips whitespace and comments. Returns the flags of the token after them.
+    fn gap(&mut self) -> R<u8> {
+        let mut flags = 0u8;
+        let mut nls = 0u32;
+        loop {
+            match self.at(self.pos) {
+                b'\n' => {
+                    nls += 1;
+                    self.pos += 1;
+                    while self.b[self.pos..].starts_with(b"    ") {
+                        self.pos += 4;
+                    }
+                }
+                b' ' | b'\t' | b'\r' | 0x0b | 0x0c => self.pos += 1,
+                b'/' if matches!(self.at(self.pos + 1), b'/' | b'*') => {
+                    let mut cf = 0;
+                    if nls > 0 || self.pos == 0 {
+                        cf |= NL;
+                    }
+                    if nls > 1 {
+                        cf |= BLANK;
+                    }
+                    nls = 0;
+                    self.comment(cf)?;
+                    flags |= COMMENT;
+                }
+                0xc2 | 0xe2 => {
+                    // U+0085, U+200E, U+200F, U+2028, U+2029
+                    let c = self.src[self.pos..].chars().next().unwrap();
+                    if matches!(
+                        c,
+                        '\u{85}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
+                    ) {
+                        self.pos += c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        if nls > 0 {
+            flags |= NL;
+        }
+        if nls > 1 {
+            flags |= BLANK;
+        }
+        Ok(flags)
     }
 
     fn comment(&mut self, flags: u8) -> R<()> {
@@ -427,7 +534,7 @@ impl<'a> Lexer<'a> {
         self.out.comments.push(Comment {
             start: start as u32,
             end: self.pos as u32,
-            before: self.out.kind.len() as u32,
+            before: self.out.list.len() as u32,
             kind,
             block,
             flags,
@@ -460,13 +567,13 @@ impl<'a> Lexer<'a> {
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => return self.ident(flags),
             b'0'..=b'9' => {
                 let k = self.number();
-                let n = self.out.kind.len();
+                let n = self.out.list.len();
                 // The `0.` of `x.0. await` is not a float
                 let field = k == T::Float
                     && self.b[self.pos - 1] == b'.'
                     && n > 1
-                    && self.out.kind[n - 1] == T::Dot
-                    && self.out.kind[n - 2] != T::Dot;
+                    && self.out.list[n - 1].kind == T::Dot
+                    && self.out.list[n - 2].kind != T::Dot;
                 if field {
                     self.pos -= 1;
                     T::Int
@@ -476,7 +583,7 @@ impl<'a> Lexer<'a> {
             }
             b'"' => {
                 self.string(s, b'"')?;
-                T::Str
+                return self.push_string(T::Str, flags, s);
             }
             b'\'' => self.quote()?,
             b'$' => {
@@ -491,7 +598,7 @@ impl<'a> Lexer<'a> {
             }
             b'(' | b'[' | b'{' => {
                 self.pos += 1;
-                self.open.push(self.out.kind.len() as u32);
+                self.open.push(self.out.list.len() as u32);
                 match c {
                     b'(' => T::LParen,
                     b'[' => T::LBrack,
@@ -508,48 +615,41 @@ impl<'a> Lexer<'a> {
                 let Some(o) = self.open.pop() else {
                     return err(s, format!("unexpected closing delimiter `{}`", c as char));
                 };
-                if self.out.kind[o as usize] != open {
+                if self.out.list[o as usize].kind != open {
                     return err(s, format!("mismatched closing delimiter `{}`", c as char));
                 }
-                let me = self.out.kind.len() as u32;
+                let me = self.out.list.len() as u32;
                 self.push(kind, flags, s);
-                self.out.pair[me as usize] = o;
-                self.out.pair[o as usize] = me;
+                self.out.list[me as usize].pair = o;
+                self.out.list[o as usize].pair = me;
                 return Ok(());
             }
             _ if c >= 0x80 => return self.ident(flags),
             _ => {
                 self.pos += 1;
-                match c {
-                    b';' => T::Semi,
-                    b',' => T::Comma,
-                    b'.' => T::Dot,
-                    b':' => T::Colon,
-                    b'=' => T::Eq,
-                    b'!' => T::Bang,
-                    b'<' => T::Lt,
-                    b'>' => T::Gt,
-                    b'-' => T::Minus,
-                    b'+' => T::Plus,
-                    b'*' => T::Star,
-                    b'/' => T::Slash,
-                    b'%' => T::Percent,
-                    b'^' => T::Caret,
-                    b'&' => T::Amp,
-                    b'|' => T::Pipe,
-                    b'@' => T::At,
-                    b'#' => T::Hash,
-                    b'?' => T::Question,
-                    b'~' => T::Tilde,
-                    b'\\' => T::Backslash,
-                    _ => return err(s, format!("unknown start of token: {:?}", c as char)),
+                let kind = PUNCTUATION[c as usize];
+                if kind == T::Eof {
+                    return err(s, format!("unknown start of token: {:?}", c as char));
                 }
+                if kind == T::Minus
+                    && let Some(t) = self.out.list.last()
+                {
+                    self.out.has_larrow |= t.kind == T::Lt && t.flags & JOINT != 0;
+                }
+                kind
             }
         };
         self.push(kind, flags, s);
         Ok(())
     }
 
+    fn push_string(&mut self, kind: T, mut flags: u8, start: usize) -> R<()> {
+        if self.b[start..self.pos].contains(&b'\n') {
+            flags |= TALL;
+        }
+        self.push(kind, flags, start);
+        Ok(())
+    }
     fn ident(&mut self, flags: u8) -> R<()> {
         let s = self.pos;
         if self.b[s] >= 0x80 {
@@ -560,11 +660,11 @@ impl<'a> Lexer<'a> {
             }
         }
         self.eat_ident();
-        let word = &self.b[s..self.pos];
+        let end = self.pos;
         let next = self.at(self.pos);
         let mut kind = None;
         if matches!(next, b'"' | b'\'' | b'#') {
-            kind = match (word, next) {
+            kind = match (&self.b[s..end], next) {
                 (b"r" | b"br" | b"cr", b'"' | b'#') => self.raw(s)?,
                 (b"b" | b"c", b'"') => {
                     self.string(self.pos, b'"')?;
@@ -579,8 +679,11 @@ impl<'a> Lexer<'a> {
             if matches!(kind, Some(T::Str | T::RawStr | T::Char)) {
                 self.suffix();
             }
+            if let Some(k @ (T::Str | T::RawStr)) = kind {
+                return self.push_string(k, flags, s);
+            }
         }
-        let kind = kind.unwrap_or_else(|| keyword(word));
+        let kind = kind.unwrap_or_else(|| keyword(self.b, s, end));
         self.push(kind, flags, s);
         Ok(())
     }
@@ -735,7 +838,7 @@ mod tests {
     use T::*;
 
     fn kinds(s: &str) -> Vec<T> {
-        let mut k = lex(s).unwrap().kind;
+        let mut k: Vec<_> = lex(s).unwrap().list.iter().map(|t| t.kind).collect();
         assert_eq!(k.pop(), Some(Eof));
         k
     }
@@ -767,7 +870,8 @@ mod tests {
     #[test]
     fn comments() {
         let t = lex("a /* /* */ */ b // c\n\n/// d\nc /**/").unwrap();
-        assert_eq!(t.kind, [Ident, Ident, Ident, Eof]);
+        let k: Vec<_> = t.list.iter().map(|t| t.kind).collect();
+        assert_eq!(k, [Ident, Ident, Ident, Eof]);
         let k: Vec<_> = t.comments.iter().map(|c| (c.kind, c.before)).collect();
         use CommentKind::*;
         assert_eq!(k, [(Block, 1), (Line, 2), (OuterDoc, 2), (Block, 3)]);

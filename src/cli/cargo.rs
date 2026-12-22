@@ -183,8 +183,8 @@ impl Walk {
     }
     /// Looks for `mod` among the items in the range, without entering functions and the like.
     fn items(&mut self, src: &str, t: &Tokens, range: std::ops::Range<u32>, dir: &Dir) {
-        let kind = |i: u32| t.kind[i as usize];
-        let close = |i: u32| t.pair[i as usize];
+        let kind = |i: u32| t.list[i as usize].kind;
+        let close = |i: u32| t.list[i as usize].pair;
         let mut attrs = Attrs::default();
         let mut i = range.start;
         while i < range.end {
@@ -238,8 +238,8 @@ impl Walk {
     fn branches(&mut self, src: &str, t: &Tokens, range: std::ops::Range<u32>, dir: &Dir) {
         let mut i = range.start;
         while i < range.end {
-            let close = t.pair[i as usize];
-            match t.kind[i as usize] {
+            let close = t.list[i as usize].pair;
+            match t.list[i as usize].kind {
                 T::LBrace => {
                     self.items(src, t, i + 1..close, dir);
                     i = close;
@@ -317,7 +317,7 @@ impl Attrs {
     /// Returns the value of `path = "..."`.
     fn meta(&mut self, src: &str, t: &Tokens, range: std::ops::Range<u32>) -> Option<String> {
         let (start, end) = (range.start, range.end);
-        let kind = |i: u32| t.kind[i as usize];
+        let kind = |i: u32| t.list[i as usize].kind;
         let text = |i: u32| if i < end { t.text(src, i) } else { "" };
         match text(start) {
             "rustfmt_skip" => self.skip = true,
@@ -332,7 +332,7 @@ impl Attrs {
                 });
             }
             "cfg_attr" if text(start + 1) == "(" => {
-                let close = t.pair[start as usize + 1];
+                let close = t.list[start as usize + 1].pair;
                 let mut from = None;
                 let mut i = start + 2;
                 while i <= close {
@@ -344,7 +344,7 @@ impl Attrs {
                         }
                         from = Some(i + 1);
                     } else if matches!(kind(i), T::LParen | T::LBrack | T::LBrace) {
-                        i = t.pair[i as usize];
+                        i = t.list[i as usize].pair;
                     }
                     i += 1;
                 }

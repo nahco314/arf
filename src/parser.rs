@@ -76,7 +76,7 @@ pub fn parse_into(src: &str, t: &Tokens, buf: &mut Buffers, tree: &mut Tree) -> 
         ev,
         depth: 0,
         macros: HashMap::new(),
-        has_larrow: src.contains("<-"),
+        has_larrow: t.has_larrow,
     };
     // Fill number 0, because it means "no parent".
     p.ev.push(Event {
@@ -187,7 +187,7 @@ impl<'a> Parser<'a> {
         if i >= self.end {
             T::Eof
         } else {
-            self.t.kind[i as usize]
+            self.t.list[i as usize].kind
         }
     }
     #[inline]
@@ -210,7 +210,7 @@ impl<'a> Parser<'a> {
     }
     #[inline]
     fn joint(&self, n: u32) -> bool {
-        self.t.flags[(self.p + n) as usize] & JOINT != 0
+        self.t.list[(self.p + n) as usize].flags & JOINT != 0
     }
     fn text(&self, n: u32) -> &'a str {
         if self.p + n >= self.end {
@@ -247,13 +247,13 @@ impl<'a> Parser<'a> {
     #[cold]
     fn err<X>(&self, msg: &str) -> R<X> {
         let i = self.p.min(self.t.len() as u32 - 1);
-        let found = if self.p >= self.end && self.t.kind[i as usize] == T::Eof {
+        let found = if self.p >= self.end && self.t.list[i as usize].kind == T::Eof {
             "end of file".to_string()
         } else {
             format!("`{}`", self.t.text(self.src, i))
         };
         Err(Error {
-            offset: self.t.start[i as usize],
+            offset: self.t.list[i as usize].start,
             msg: format!("expected {msg}, found {found}"),
         })
     }
@@ -293,7 +293,7 @@ impl<'a> Parser<'a> {
         if self.depth > MAX_DEPTH {
             let i = self.p.min(self.t.len() as u32 - 1);
             return Err(Error {
-                offset: self.t.start[i as usize],
+                offset: self.t.list[i as usize].start,
                 msg: "code is nested too deeply".into(),
             });
         }
@@ -326,7 +326,7 @@ impl<'a> Parser<'a> {
     }
     fn token_tree(&mut self) -> Done {
         let m = self.open();
-        self.p = self.t.pair[self.p as usize] + 1;
+        self.p = self.t.list[self.p as usize].pair + 1;
         self.close(m, N::TokenTree)
     }
     fn at_delim(&self) -> bool {
@@ -357,7 +357,7 @@ impl<'a> Parser<'a> {
         // The contents are just tokens here. The formatter interprets them.
         while !self.at(T::RBrack) {
             if self.at_delim() {
-                self.p = self.t.pair[self.p as usize];
+                self.p = self.t.list[self.p as usize].pair;
             } else if self.at(T::Eof) {
                 return self.err("`]`");
             }
@@ -376,11 +376,11 @@ impl<'a> Parser<'a> {
                     || (matches!(self.nth(1), T::Crate | T::SelfLower | T::Super)
                         && self.nth(2) == T::RParen))
             {
-                self.p = self.t.pair[self.p as usize] + 1;
+                self.p = self.t.list[self.p as usize].pair + 1;
             }
         } else if self.at_restriction() {
             self.bump();
-            self.p = self.t.pair[self.p as usize] + 1;
+            self.p = self.t.list[self.p as usize].pair + 1;
             self.close(m, N::Vis);
             return;
         } else {
@@ -388,7 +388,7 @@ impl<'a> Parser<'a> {
         }
         if self.at_restriction() {
             self.bump();
-            self.p = self.t.pair[self.p as usize] + 1;
+            self.p = self.t.list[self.p as usize].pair + 1;
         }
         self.close(m, N::Vis);
     }
@@ -453,9 +453,9 @@ impl<'a> Parser<'a> {
         if self.at_word("reuse") && (self.path_start(1) || matches!(self.nth(1), T::Lt | T::Impl)) {
             // Function delegation (unstable). Kept as it is.
             while !matches!(self.cur(), T::Semi | T::Eof)
-                && !(self.at(T::LBrace) && self.t.kind[self.p as usize - 1] != T::Colon)
+                && !(self.at(T::LBrace) && self.t.list[self.p as usize - 1].kind != T::Colon)
             {
-                self.p = self.t.pair[self.p as usize].max(self.p) + 1;
+                self.p = self.t.list[self.p as usize].pair.max(self.p) + 1;
             }
             if self.at(T::LBrace) {
                 self.token_tree();
@@ -675,7 +675,7 @@ impl<'a> Parser<'a> {
             T::LBrace
                 if n > 0
                     && matches!(
-                        self.t.kind[(self.p + n - 1) as usize],
+                        self.t.list[(self.p + n - 1) as usize].kind,
                         T::Extern | T::Str | T::RawStr
                     ) =>
             {
@@ -1318,7 +1318,7 @@ impl<'a> Parser<'a> {
                         T::Gt if n > 0 && self.nth(n - 1) == T::Minus && self.joint(n - 1) => {}
                         T::Gt => depth -= 1,
                         T::LParen | T::LBrace | T::LBrack => {
-                            n = self.t.pair[(self.p + n) as usize] - self.p
+                            n = self.t.list[(self.p + n) as usize].pair - self.p
                         }
                         T::Eof | T::Semi => return false,
                         _ => {}
@@ -1329,7 +1329,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
-            T::LParen => n = self.t.pair[(self.p + n) as usize] + 1 - self.p,
+            T::LParen => n = self.t.list[(self.p + n) as usize].pair + 1 - self.p,
             _ => {}
         }
         match self.nth(n) {
@@ -1559,7 +1559,7 @@ impl<'a> Parser<'a> {
         }
     }
     fn joint_back(&self) -> bool {
-        self.t.flags[self.p as usize - 1] & JOINT != 0
+        self.t.list[self.p as usize - 1].flags & JOINT != 0
     }
     fn at_pat_bound(&self) -> bool {
         matches!(self.cur(), T::Minus | T::Lt | T::Const)
@@ -1755,7 +1755,7 @@ impl<'a> Parser<'a> {
             // `(..)` is a tuple with one element
             comma = self.eat(T::Comma);
             n += 1;
-            if n == 1 && !comma && self.t.kind[self.p as usize - 1] == T::Dot {
+            if n == 1 && !comma && self.t.list[self.p as usize - 1].kind == T::Dot {
                 comma = true;
                 break;
             }
@@ -1859,7 +1859,7 @@ impl<'a> Parser<'a> {
     fn expr_stmt(&mut self) -> R<bool> {
         let lo = self.p;
         self.expr(STMT)?;
-        let last = self.t.kind[self.p as usize - 1];
+        let last = self.t.list[self.p as usize - 1].kind;
         if last != T::RBrace {
             // `foo![..]` and `foo!(..)` need a `;`, but may come last in a macro.
             return Ok(false);
@@ -2156,7 +2156,7 @@ impl<'a> Parser<'a> {
     }
     fn builtin(&mut self) -> Done {
         let m = self.open();
-        self.p = self.t.pair[self.p as usize + 3] + 1;
+        self.p = self.t.list[self.p as usize + 3].pair + 1;
         self.close(m, N::TokenTree)
     }
     fn macro_call(&mut self) -> R<Done> {
@@ -2178,7 +2178,7 @@ impl<'a> Parser<'a> {
             return;
         }
         let (end0, e0, d0) = (self.end, self.ev.len(), self.depth);
-        let close = self.t.pair[at as usize];
+        let close = self.t.list[at as usize].pair;
         self.end = close;
         let m = self.open();
         self.bump();
@@ -2201,7 +2201,7 @@ impl<'a> Parser<'a> {
         if self.has_larrow && (self.p..close).any(|i| self.t.is_larrow(i)) {
             return self.err("no `<-`");
         }
-        let bracket = self.t.kind[close as usize] == T::RBrack;
+        let bracket = self.t.list[close as usize].kind == T::RBrack;
         let mut first = true;
         while self.p < close {
             self.macro_arg()?;
@@ -2264,10 +2264,13 @@ impl<'a> Parser<'a> {
     }
     /// The body of an arm. Tries items, then statements; otherwise it stays as tokens.
     fn macro_arm_body(&mut self) {
-        let (at, close) = (self.p, self.t.pair[self.p as usize]);
+        let (at, close) = (self.p, self.t.list[self.p as usize].pair);
         let (end0, e0, d0) = (self.end, self.ev.len(), self.depth);
         // `$( … )*` is not Rust syntax
-        if self.t.kind[at as usize..close as usize].contains(&T::Dollar) {
+        if self.t.list[at as usize..close as usize]
+            .iter()
+            .any(|t| t.kind == T::Dollar)
+        {
             self.token_tree();
             return;
         }
@@ -2300,7 +2303,7 @@ impl<'a> Parser<'a> {
     }
     /// A list of `(matcher) => {body}`. Stays as tokens if it looks different.
     fn macro_arms(&mut self) -> R {
-        let (open, close) = (self.p, self.t.pair[self.p as usize]);
+        let (open, close) = (self.p, self.t.list[self.p as usize].pair);
         let e0 = self.ev.len();
         self.bump();
         while self.p < close {
@@ -2531,7 +2534,7 @@ impl<'a> Parser<'a> {
                 // The MacroCall itself is the expression, so the opened m is not used.
                 if self.at_macro_call() {
                     let d = self.macro_call()?;
-                    return Ok((d, self.t.kind[self.p as usize - 1] == RBrace));
+                    return Ok((d, self.t.list[self.p as usize - 1].kind == RBrace));
                 }
                 if self.at_builtin() {
                     return Ok((self.builtin(), false));

@@ -12,7 +12,7 @@ mod ty;
 
 use crate::config::{Config, Edition};
 use crate::ir::*;
-use crate::lexer::{BLANK, COMMENT, CommentKind, JOINT, NL, T, Tokens};
+use crate::lexer::{BLANK, COMMENT, CommentKind, JOINT, NL, T, TALL, Tokens};
 use crate::tree::{El, Id, N, Tree};
 use few::Few;
 
@@ -167,7 +167,7 @@ impl<'a> Fmt<'a> {
     }
     #[inline]
     fn tk(&self, i: u32) -> T {
-        self.t.kind[i as usize]
+        self.t.list[i as usize].kind
     }
     fn text(&self, i: u32) -> &'a str {
         self.t.text(self.src, i)
@@ -186,7 +186,7 @@ impl<'a> Fmt<'a> {
             .collect()
     }
     fn joint(&self, i: u32) -> bool {
-        self.t.flags[i as usize] & JOINT != 0
+        self.t.list[i as usize].flags & JOINT != 0
     }
     fn is_2(&self, i: u32, a: T, b: T) -> bool {
         self.tk(i) == a && self.joint(i) && self.tk(i + 1) == b
@@ -198,7 +198,7 @@ impl<'a> Fmt<'a> {
     // ---- Comments ----
     /// The comments right before `i` that were not printed yet.
     fn pending(&self, i: u32) -> std::ops::Range<usize> {
-        if self.t.flags[i as usize] & COMMENT == 0 {
+        if self.t.list[i as usize].flags & COMMENT == 0 {
             return 0..0;
         }
         let mut r = self.t.comments_before(i);
@@ -274,14 +274,14 @@ impl<'a> Fmt<'a> {
     }
     fn tok(&mut self, i: u32) -> D {
         let t = self.ir.tok(i);
-        if self.t.flags[i as usize] & COMMENT == 0 {
+        if self.t.list[i as usize].flags & COMMENT == 0 {
             return t;
         }
         let p = self.pre(i, true);
         self.ir.seq(&[p, t])
     }
     fn push_tok(&mut self, i: u32) {
-        if self.t.flags[i as usize] & COMMENT != 0 {
+        if self.t.list[i as usize].flags & COMMENT != 0 {
             let p = self.pre(i, true);
             self.ir.push(p);
         }
@@ -394,8 +394,7 @@ impl<'a> Fmt<'a> {
         let n = self.tree.get(id);
         matches!(n.kind, N::Path | N::PathType | N::PathPat)
             && (n.lo..n.hi).all(|i| {
-                (is_ident(self.tk(i)) || self.tk(i) == T::Colon)
-                    && (i + 1 == n.hi || self.joint(i))
+                (is_ident(self.tk(i)) || self.tk(i) == T::Colon) && (i + 1 == n.hi || self.joint(i))
             })
     }
     /// The child nodes and tokens that are in `lo..hi`.
@@ -485,7 +484,7 @@ impl<'a> Fmt<'a> {
             self.has_own(i)
                 || self.has_pending(i)
                     && self.tk(i) != T::Comma
-                    && self.t.flags[i as usize] & NL != 0
+                    && self.t.list[i as usize].flags & NL != 0
         };
         items.iter().any(|&x| {
             let n = self.tree.get(x);
@@ -514,7 +513,10 @@ impl<'a> Fmt<'a> {
     /// The line break or space after `own`.
     fn own_sep(&self, i: u32) -> D {
         let r = self.t.comments_before(i);
-        if !r.is_empty() && self.t.comments[r.end - 1].block && self.t.flags[i as usize] & NL == 0 {
+        if !r.is_empty()
+            && self.t.comments[r.end - 1].block
+            && self.t.list[i as usize].flags & NL == 0
+        {
             SPACE
         } else {
             HARD
@@ -576,7 +578,8 @@ impl<'a> Fmt<'a> {
             let x = self.t.comments[c];
             let own = x.flags & NL != 0 || *first;
             // A block comment with an item after it on the same line
-            let inline = item && c + 1 == last && x.block && self.t.flags[i as usize] & NL == 0;
+            let inline =
+                item && c + 1 == last && x.block && self.t.list[i as usize].flags & NL == 0;
             if own {
                 self.ir.push(nl(x.flags, *first));
             } else if inline {
@@ -594,7 +597,7 @@ impl<'a> Fmt<'a> {
         }
         if item {
             if !glued {
-                self.ir.push(nl(self.t.flags[i as usize], *first));
+                self.ir.push(nl(self.t.list[i as usize].flags, *first));
             }
             *first = false;
         }
@@ -614,7 +617,7 @@ impl<'a> Fmt<'a> {
         let mut width = INF;
         for (n, &x) in items.iter().enumerate() {
             self.trailing(self.lo(x), first, v, &mut run, width);
-            let blank = self.t.flags[self.lo(x) as usize] & BLANK != 0;
+            let blank = self.t.list[self.lo(x) as usize].flags & BLANK != 0;
             if self.has_pending(self.lo(x)) || blank && v.blanks {
                 self.align(&mut run);
             }
@@ -622,7 +625,7 @@ impl<'a> Fmt<'a> {
             let mut d = f(self, x);
             let next = self.hi(x);
             if !self.has_own(next)
-                && (self.tk(next) == T::Comma || self.t.flags[next as usize] & NL == 0)
+                && (self.tk(next) == T::Comma || self.t.list[next as usize].flags & NL == 0)
             {
                 d = self.with_after(d, next);
             }
@@ -659,7 +662,7 @@ impl<'a> Fmt<'a> {
             let x = self.t.comments[c];
             if x.flags & NL != 0
                 || (x.block
-                    && self.t.flags[i as usize] & NL == 0
+                    && self.t.list[i as usize].flags & NL == 0
                     && !matches!(self.tk(i), T::Comma | T::RParen | T::RBrace | T::RBrack))
             {
                 break;

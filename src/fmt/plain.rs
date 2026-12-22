@@ -264,7 +264,7 @@ impl Fmt<'_> {
                             | T::Eq
                             | T::Int
                     )
-                    || k == T::Str && !self.text(i).contains('\n')
+                    || k == T::Str && !self.spans_lines(i)
             })
             && self.spaced(lo, hi);
         if ok {
@@ -277,19 +277,23 @@ impl Fmt<'_> {
     // ---- Spacing ----
     /// Width in bytes, which is never less than the number of columns.
     fn width(&self, lo: u32, hi: u32) -> u32 {
-        self.t.end[hi as usize - 1] - self.t.start[lo as usize]
+        self.t.list[hi as usize - 1].end - self.t.list[lo as usize].start
     }
     /// Can it fit on a line at all? This also bounds the work of looking closer.
     fn short(&self, lo: u32, hi: u32) -> bool {
         self.width(lo, hi) <= self.cfg.max_width
     }
     fn commented(&self, i: u32) -> bool {
-        self.t.flags[i as usize] & COMMENT != 0
+        self.t.list[i as usize].flags & COMMENT != 0
+    }
+    /// Is it a string literal that spans lines?
+    fn spans_lines(&self, i: u32) -> bool {
+        self.t.list[i as usize].flags & TALL != 0
     }
     /// Is there one space after the token?
     fn space(&self, i: u32) -> bool {
-        let end = self.t.end[i as usize];
-        self.t.start[i as usize + 1] == end + 1 && self.src.as_bytes()[end as usize] == b' '
+        let end = self.t.list[i as usize].end;
+        self.t.list[i as usize + 1].start == end + 1 && self.src.as_bytes()[end as usize] == b' '
     }
     fn all_joint(&self, lo: u32, hi: u32) -> bool {
         (lo..hi).all(|i| self.joint(i))
@@ -309,9 +313,7 @@ impl Fmt<'_> {
     }
     /// The children after the attributes.
     fn rest(&self, id: Id) -> impl Iterator<Item = Id> {
-        self.tree
-            .children(id)
-            .skip_while(|&c| self.k(c) == N::Attr)
+        self.tree.children(id).skip_while(|&c| self.k(c) == N::Attr)
     }
 
     // ---- Is this certain to keep its text if it fits on the line? ----
@@ -347,16 +349,14 @@ impl Fmt<'_> {
                 T::For => next != Lt,
                 Bang => !matches!(next, LParen | LBrack | LBrace),
                 LParen => {
-                    let close = self.t.pair[i as usize];
+                    let close = self.t.list[i as usize].pair;
                     // The parameters of a function have no limit.
                     let params = i > lo
                         && self.joint(i - 1)
                         && (is_ident(self.tk(i - 1)) || self.tk(i - 1) == Gt);
-                    params
-                        || close == i + 1
-                        || self.width(i + 1, close) <= self.cfg.cap(60)
+                    params || close == i + 1 || self.width(i + 1, close) <= self.cfg.cap(60)
                 }
-                Str => !self.text(i).contains('\n'),
+                Str => !self.spans_lines(i),
                 _ => is_ident(k),
             }
         }) && self.spaced(lo, hi)
@@ -385,10 +385,10 @@ impl Fmt<'_> {
                         )
                 }
                 LBrace => {
-                    let close = self.t.pair[i as usize];
+                    let close = self.t.list[i as usize].pair;
                     close > i + 1 && self.width(i + 1, close) <= self.cfg.cap(18)
                 }
-                Str | RawStr => !self.text(i).contains('\n'),
+                Str | RawStr => !self.spans_lines(i),
                 _ => is_ident(k),
             }
         }) && self.spaced(lo, hi)
@@ -431,7 +431,7 @@ impl Fmt<'_> {
         match self.k(id) {
             Lit => {
                 !matches!(self.tk(lo), T::Str | T::RawStr | T::Float)
-                    || !self.text(lo).contains('\n') && !self.text(lo).ends_with('.')
+                    || !self.spans_lines(lo) && !self.text(lo).ends_with('.')
             }
             PathExpr => hi == lo + 1 || self.plain_type(lo, hi),
             Underscore => true,
@@ -590,7 +590,10 @@ impl Fmt<'_> {
                         self.plain_list(args)
                     } else {
                         // It stays as it is in any case.
-                        let (a, b) = (self.t.start[at as usize], self.t.end[hi as usize - 1]);
+                        let (a, b) = (
+                            self.t.list[at as usize].start,
+                            self.t.list[hi as usize - 1].end,
+                        );
                         (hi > at + 2 || self.joint(at))
                             && !self.src[a as usize..b as usize].contains('\n')
                             && !(at + 1..hi).any(|i| self.commented(i))

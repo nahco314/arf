@@ -268,7 +268,7 @@ impl Fmt<'_> {
         macro_name: Option<&str>,
         in_macro: bool,
     ) -> D {
-        let close = self.t.pair[open as usize];
+        let close = self.t.list[open as usize].pair;
         let o = self.tok(open);
         if items.is_empty() && !self.list_comments(items, close) {
             let c = self.tok(close);
@@ -304,11 +304,7 @@ impl Fmt<'_> {
                 _ => 0,
             };
             let docs = self.list_docs(&items, close, |f, x| {
-                if x == last {
-                    f.node(x)
-                } else {
-                    f.item_leaf(x)
-                }
+                if x == last { f.node(x) } else { f.item_leaf(x) }
             });
             let c = self.tok(close);
             self.arglist(ArgList {
@@ -804,19 +800,21 @@ impl Fmt<'_> {
         }
         self.ir.cat(m)
     }
-    fn op_kinds(&self, l: Id, r: Id) -> &[T] {
-        &self.t.kind[self.hi(l) as usize..self.lo(r) as usize]
+    fn op_kinds(&self, l: Id, r: Id) -> impl Iterator<Item = T> {
+        self.t.list[self.hi(l) as usize..self.lo(r) as usize]
+            .iter()
+            .map(|t| t.kind)
     }
     fn binary(&mut self, id: Id) -> D {
         let k = self.kids(id);
         let is_let = self.has_let(id);
-        let ops: Vec<T> = self.op_kinds(k[0], k[1]).to_vec();
         // Flatten a left-nested run of the same operator
         let mut xs = vec![k[1]];
         let mut x = k[0];
+        let top = k;
         while self.k(x) == N::Binary {
             let k = self.kids(x);
-            if self.op_kinds(k[0], k[1]) != ops {
+            if !self.op_kinds(k[0], k[1]).eq(self.op_kinds(top[0], top[1])) {
                 break;
             }
             xs.push(k[1]);
@@ -1378,8 +1376,7 @@ impl Fmt<'_> {
                 let kw = self.toks(self.lo(id), self.lo(k[0]));
                 self.ir.push(kw);
                 self.ir.push(SPACE);
-                self.plain_for_head(id)
-                    .unwrap_or_else(|| self.for_head(id))
+                self.plain_for_head(id).unwrap_or_else(|| self.for_head(id))
             }
         };
         let mark = self.header(m, head, block);
@@ -1603,8 +1600,9 @@ impl Fmt<'_> {
                 return self.ir.seq(&[head, d]);
             }
             // If the last line has only closing brackets, adjust the indentation
-            let text = &self.src
-                [self.t.start[at as usize] as usize..self.t.end[end as usize - 1] as usize];
+            let text = &self.src[self.t.list[at as usize].start as usize..self.t.list
+                [end as usize - 1]
+                .end as usize];
             let blockish = text
                 .lines()
                 .last()
