@@ -1,8 +1,8 @@
-//! 設定。`rustfmt.toml` と `--config`、`Cargo.toml` の edition から読む。
+//! Options, read from `rustfmt.toml`, `--config` and the edition in `Cargo.toml`.
 
 use std::path::{Path, PathBuf};
 
-/// 設定の値。大文字と小文字は区別しない（rustfmt と同じ）。
+/// The value of an option. Case does not matter, as in rustfmt.
 trait Value: Sized {
     fn parse(s: &str) -> Option<Self>;
 }
@@ -40,7 +40,7 @@ values!(Edition {
     E2027 = "2027",
 });
 values!(
-    /// 短いものを 1 行に置く基準。
+    /// When to put something short on one line.
     Heuristics {
         Default = "Default",
         Max = "Max",
@@ -54,7 +54,7 @@ values!(NewlineStyle {
     Windows = "Windows",
 });
 values!(
-    /// `use` を空行で区切る分け方。
+    /// How to separate `use` items into groups with blank lines.
     GroupImports {
         Preserve = "Preserve",
         StdExternalCrate = "StdExternalCrate",
@@ -62,7 +62,7 @@ values!(
     }
 );
 values!(
-    /// `use` をまとめる単位。
+    /// How far to merge `use` items.
     Granularity {
         Preserve = "Preserve",
         Crate = "Crate",
@@ -74,7 +74,7 @@ values!(
 
 macro_rules! options {
     ($($key:ident: $ty:ty = $default:expr),* $(,)?) => {
-        /// 指定された設定。
+        /// The options that were given.
         #[derive(Clone, PartialEq, Eq, Debug, Default)]
         pub struct Options { $(pub $key: Option<$ty>,)* pub style_edition: Option<Edition> }
 
@@ -82,7 +82,7 @@ macro_rules! options {
         pub struct Config { $(pub $key: $ty,)* pub style_edition: Edition }
 
         impl Options {
-            /// `Ok(false)` は未知の項目。
+            /// `Ok(false)` means that there is no such option.
             pub fn set(&mut self, key: &str, value: &str) -> Result<bool, String> {
                 let bad = || format!("invalid value for `{key}`: {value}");
                 match key {
@@ -94,7 +94,7 @@ macro_rules! options {
                 }
                 Ok(true)
             }
-            /// `self` を優先して重ねる。
+            /// Combines two sets of options. `self` wins.
             pub fn or(&self, base: &Options) -> Options {
                 Options {
                     $($key: self.$key.or(base.$key),)*
@@ -130,11 +130,12 @@ impl Default for Config {
 }
 
 impl Config {
-    /// 1 行に置く短い並びの上限。`max_width` が 100 を超えると、その比で広がる。
+    /// The width limit of a short sequence on one line. Grows with `max_width` above 100.
     pub fn cap(&self, n: u32) -> u32 {
         match self.use_small_heuristics {
             Heuristics::Max => return self.max_width,
-            // rustfmt の Off は、構造体と `if` を必ず開き、呼び出し・チェーン・配列は幅だけで決める
+            // In rustfmt, Off always breaks structs and `if`; calls, chains and arrays only
+            // depend on the line width
             Heuristics::Off => return if n < 60 { 0 } else { self.max_width },
             Heuristics::Default => {}
         }
@@ -146,14 +147,14 @@ impl Config {
     }
 }
 
-/// `dir` から親へたどって最初の設定ファイルを探す。
+/// Finds the first configuration file in `dir` or its parents.
 pub fn find(dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
         .flat_map(|d| [d.join("rustfmt.toml"), d.join(".rustfmt.toml")])
         .find(|p| p.is_file())
 }
 
-/// 設定ファイルの中身。
+/// The contents of a configuration file.
 #[derive(Default)]
 pub struct File {
     pub options: Options,
@@ -161,19 +162,67 @@ pub struct File {
     pub warnings: Vec<String>,
 }
 
-/// 書いてあっても arf の動作と同じなので、警告しない設定。
-const SAME: [(&str, &str); 8] = [
+/// Settings that already describe what arf does, so they need no warning: the defaults of rustfmt.
+const SAME: [(&str, &str); 56] = [
+    ("indent_style", "Block"),
+    ("wrap_comments", "false"),
+    ("doc_comment_code_block_small_heuristics", "Inherit"),
+    ("normalize_comments", "false"),
+    ("normalize_doc_attributes", "false"),
+    ("format_strings", "false"),
+    ("format_macro_matchers", "false"),
+    ("format_macro_bodies", "true"),
+    ("hex_literal_case", "Preserve"),
+    ("float_literal_trailing_zero", "Preserve"),
+    ("empty_item_single_line", "true"),
+    ("struct_lit_single_line", "true"),
+    ("fn_single_line", "false"),
+    ("where_single_line", "false"),
+    ("imports_indent", "Block"),
+    ("imports_layout", "Mixed"),
     ("reorder_imports", "true"),
     ("reorder_modules", "true"),
-    ("merge_derives", "true"),
+    ("reorder_impl_items", "false"),
+    ("type_punctuation_density", "Wide"),
+    ("space_before_colon", "false"),
+    ("space_after_colon", "true"),
+    ("spaces_around_ranges", "false"),
+    ("binop_separator", "Front"),
     ("remove_nested_parens", "true"),
-    ("force_explicit_abi", "true"),
+    ("combine_control_expr", "true"),
+    ("short_array_element_width_threshold", "10"),
+    ("overflow_delimited_expr", "false"),
+    ("struct_field_align_threshold", "0"),
+    ("enum_discrim_align_threshold", "0"),
+    ("match_arm_blocks", "true"),
+    ("match_arm_leading_pipes", "Never"),
+    ("match_arm_indent", "true"),
+    ("force_multiline_blocks", "false"),
+    ("fn_params_layout", "Tall"),
+    ("brace_style", "SameLineWhere"),
+    ("control_brace_style", "AlwaysSameLine"),
+    ("trailing_semicolon", "true"),
+    ("trailing_comma", "Vertical"),
     ("match_block_trailing_comma", "false"),
+    ("blank_lines_upper_bound", "1"),
+    ("blank_lines_lower_bound", "0"),
+    ("inline_attribute_width", "0"),
+    ("format_generated_files", "true"),
+    ("merge_derives", "true"),
     ("use_try_shorthand", "false"),
+    ("force_explicit_abi", "true"),
+    ("condense_wildcard_suffixes", "false"),
+    ("disable_all_formatting", "false"),
+    ("skip_children", "false"),
+    ("error_on_line_overflow", "false"),
+    ("error_on_unformatted", "false"),
+    ("emit_mode", "Files"),
+    ("make_backup", "false"),
     ("unstable_features", "true"),
+    ("unstable_features", "false"),
 ];
 
-/// `rustfmt.toml` は最上位の `key = value` だけなので、TOML の全体は読まない。
+/// `rustfmt.toml` only has top-level `key = value` pairs, so this does not read all of TOML.
 pub fn parse_file(text: &str) -> Result<File, String> {
     let mut file = File::default();
     let mut lines = text.lines().enumerate();
@@ -186,7 +235,7 @@ pub fn parse_file(text: &str) -> Result<File, String> {
             return Err(format!("line {}: expected `key = value`", i + 1));
         };
         let k = k.trim().trim_matches('"');
-        // 配列は閉じるまで読む
+        // An array continues until it is closed
         let mut v = v.trim().to_string();
         while v.starts_with('[') && !v.ends_with(']') {
             let Some((_, l)) = lines.next() else {
@@ -211,7 +260,7 @@ pub fn parse_file(text: &str) -> Result<File, String> {
     Ok(file)
 }
 
-/// 配列の中の文字列。
+/// The strings in an array.
 fn strings(v: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut rest = v;
@@ -224,7 +273,7 @@ fn strings(v: &str) -> Vec<&str> {
     out
 }
 
-/// 整形しないファイル。書き方は `.gitignore` と同じで、`*` `?` `**` と先頭の `!` が使える。
+/// The files not to format, written as in `.gitignore`: `*`, `?`, `**` and a leading `!`.
 #[derive(Default)]
 pub struct Ignore(Vec<Pattern>);
 
@@ -245,7 +294,7 @@ impl Ignore {
                 Some(p) => (true, p),
                 None => (false, p),
             };
-            // `/` を含まないものは、どの深さにも当てはまる
+            // A pattern without `/` matches at any depth
             let p = match p.contains('/') {
                 true => p.trim_start_matches('/').to_string(),
                 false => format!("**/{p}"),
@@ -258,13 +307,13 @@ impl Ignore {
         };
         Ignore(patterns.iter().map(pattern).collect())
     }
-    /// `path` は設定ファイルのあるディレクトリから見たもの。
+    /// `path` is relative to the directory of the configuration file.
     pub fn matches(&self, path: &Path) -> bool {
         if self.0.is_empty() {
             return false;
         }
         let path: Vec<_> = path.iter().map(|c| c.to_string_lossy()).collect();
-        // 除外したディレクトリの中は、`!` でも戻らない
+        // `!` does not bring back anything inside an ignored directory
         (1..=path.len()).any(|n| {
             self.0
                 .iter()
@@ -278,7 +327,7 @@ impl Ignore {
 fn match_path<S: AsRef<str>>(pattern: &[String], path: &[S]) -> bool {
     match pattern.split_first() {
         None => path.is_empty(),
-        // 末尾の `**` は、ディレクトリそのものには当てはまらない
+        // `**` at the end does not match the directory itself
         Some((p, [])) if p == "**" => !path.is_empty(),
         Some((p, rest)) if p == "**" => (0..=path.len()).any(|i| match_path(rest, &path[i..])),
         Some((p, rest)) => path.split_first().is_some_and(|(s, path)| {
@@ -296,14 +345,14 @@ fn match_name(p: &[u8], s: &[u8]) -> bool {
     }
 }
 
-/// `dir` のファイルが属するパッケージの edition。
+/// The edition of the package that the files in `dir` belong to.
 pub fn cargo_edition(dir: &Path) -> Option<Edition> {
     let mut manifests = dir
         .ancestors()
         .filter_map(|d| std::fs::read_to_string(d.join("Cargo.toml")).ok());
     let own = manifests.next()?;
     let value = match manifest_edition(&own, "package") {
-        // `[package]` があって edition がなければ 2015（cargo と同じ）
+        // `[package]` without an edition means 2015, as in cargo
         None => return own.contains("[package]").then_some(Edition::E2015),
         Some(v) if v == "workspace" => std::iter::once(own)
             .chain(manifests)
@@ -313,7 +362,7 @@ pub fn cargo_edition(dir: &Path) -> Option<Edition> {
     Edition::parse(&value)
 }
 
-/// 表 `section` の `edition`。ワークスペースに従うときは `"workspace"`。
+/// The `edition` in the table `section`, or `"workspace"` if it is inherited.
 fn manifest_edition(text: &str, section: &str) -> Option<String> {
     let mut inside = false;
     for line in text.lines() {
