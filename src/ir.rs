@@ -1,12 +1,12 @@
-//! 線形の中間表現（Doc）とプリンタ。
+//! The linear intermediate representation (Doc) and its printer.
 //!
-//! すべての Doc は、作られた時点で桁に依存しない属性を持つ。プリンタは選んだ配置だけを
-//! 1 回たどり、先読みも巻き戻しもしない。守るべき条件は docs/design.md の 3.5 を参照。
+//! Every Doc gets attributes that do not depend on the column when it is created. The printer
+//! walks only the chosen layout, once, without lookahead or backtracking. See docs/design.md, 3.5.
 
 use crate::config::Config;
 use crate::lexer::{CommentKind, T, Tokens};
 
-/// Doc の番号。子の番号は必ず親より小さい。
+/// Number of a Doc. Children always have smaller numbers than their parent.
 pub type D = u32;
 
 pub const INF: u32 = 1 << 28;
@@ -18,21 +18,21 @@ fn cap(n: u32) -> u32 {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Nl {
-    /// 平らなら何も出さない。
+    /// Nothing when flat.
     Soft,
-    /// 平らなら空白。
+    /// A space when flat.
     Line,
     Hard,
-    /// 空行。
+    /// A blank line.
     Empty,
-    /// 行頭でなければ改行。
+    /// A line break unless already at the start of a line.
     Fresh,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub enum Kind {
     Nil,
-    /// 次に文字が来れば空白 1 つ。続けて置いても 1 つにまとまる。
+    /// One space if text follows. Several in a row count as one.
     Space,
     /// `lo..hi`, single-line and copied from the source in one piece.
     Toks {
@@ -49,9 +49,9 @@ pub enum Kind {
     /// Index into `STRS`.
     Str(u8),
     Comment(u32),
-    /// 行末コメントをそろえる空白。
+    /// Spaces that align trailing comments.
     Pad(u32),
-    /// 原文のまま（トークンの範囲）。`shift` なら字下げだけそろえる。
+    /// The source as it is, as a range of tokens. With `shift`, only the indentation is adjusted.
     Raw {
         lo: u32,
         hi: u32,
@@ -75,7 +75,7 @@ pub enum Kind {
         trailing: bool,
     },
     Indent(D),
-    /// 要素を詰め込む。区切りは `, ` か、行頭にも置ける `| `。
+    /// Items packed onto lines, separated by `, ` or by `| `, which may also start a line.
     Fill {
         at: u32,
         n: u32,
@@ -94,73 +94,80 @@ pub enum Kind {
     },
     Flat(D),
     Force(D),
-    /// `Brace` のために、ヘッダの始まりの行を覚える。
+    /// Remembers the line where a header starts, for `Brace`.
     Mark(u32),
-    /// ` {`。ヘッダが複数行で、最後の行が閉じ括弧だけでなければ次の行に置く。
+    /// ` {`, on the next line if the header spans lines and its last line is more than closing
+    /// brackets.
     Brace(u32),
-    /// `Mark` の後で改行し、いまの行が閉じ括弧だけなら字下げせずに、そうでなければ字下げして続ける。
+    /// Goes on after `Mark` on a new line, without indentation if the current line has only closing
+    /// brackets.
     Tail(u32, D),
-    /// 続きの行。いまの行が短ければ同じ行に、そうでなければ字下げして次の行に置く。
+    /// A continuation: on the same line if that line is short, otherwise indented on the next line.
     Orphan(D),
-    /// 空のブロックを閉じる `}`。`Mark` から改行があったか、続けて置けなければ次の行に置く。
+    /// The `}` of an empty block, on the next line if there was a line break since `Mark` or it
+    /// does not fit.
     Shut(u32),
-    /// `else {`。直前が閉じ括弧だけの行でなければ改行する。
+    /// `else {`, on a new line unless the current line has only closing brackets.
     Else(u32, u32),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Attr {
-    /// 1 行にした幅。1 行にできなければ INF。
+    /// Width on one line, or INF if that is impossible.
     pub flat: u32,
-    /// 割ったときの先頭行の幅。
+    /// Width of the first line when broken.
     pub head: u32,
-    /// 中は平らなまま、最初の強制改行までの幅。
+    /// Width up to the first forced line break, with everything before it flat.
     pub open: u32,
     /// Number of lines when only the outermost level is broken. Saturates.
     pub lines: u16,
     pub can_break: bool,
 }
 
-/// 最後の呼び出しの引数を開いたチェーン。
+/// A chain with the arguments of the last call opened.
 #[derive(Clone, Copy, Debug)]
 pub struct Hugged {
     pub doc: D,
-    /// 最後の呼び出しの手前までの幅。
+    /// Width before the last call.
     pub before: u32,
-    /// 最後の呼び出しの先頭行の幅。
+    /// Width of the first line of the last call.
     pub head: u32,
-    /// 先頭行が 1 行の上限を超えるので、開かないほうがよいか。
+    /// Whether it is better not to open it because the first line exceeds the limit for one line.
     pub long: bool,
     pub lines: u16,
-    /// 引数を縦に置いて短く済むときの、名前と `(`、最も長い引数の幅。
+    /// If putting the arguments one per line is shorter: the width of the name with `(`, and of the
+    /// longest argument.
     pub open: (u32, u32),
 }
 
-/// 1 行に収まらないときの候補の選び方。どれも属性だけを見て O(1) で決まる。
+/// How to choose a shape when one line is too narrow. Every rule takes O(1) by looking at
+/// attributes only.
 #[derive(Clone, Copy, Debug)]
 pub enum Rule {
-    /// 一覧の最後の要素だけを開くか、縦に並べるか。
+    /// Open only the last item of a list, or put one item per line.
     List {
         hug: Option<(D, u32)>,
-        /// 1 引数がチェーンで、縦に置けば短く済むときの (行数, 平らな幅)。
+        /// For a single argument that is a chain and gets short on its own line: (lines, flat
+        /// width).
         chain: Option<(u16, u32)>,
-        /// 1 引数が 2 行で次の行なら 1 行になるときの幅。
+        /// For a single argument that takes two lines here but one on the next line: its width.
         next: u32,
         special: Option<(D, u32, u32)>,
         rest: D,
         vert: D,
     },
     Chain {
-        /// 根へ寄せる数ごとの縦の形。添字は空いている桁（0..=8）。
+        /// The broken shape for each number of segments kept with the root, indexed by the free
+        /// columns (0..=8).
         vert: [D; 9],
-        /// 全部が根に寄る場合に立つ。
+        /// Set where all segments stay with the root.
         all: u16,
         all_doc: D,
         hug: Option<Hugged>,
         last_flat: u32,
         root_flat: u32,
     },
-    /// `root` は、次の行に置けば根が 1 行に収まるなら置くか。
+    /// `root`: use the next line if the root fits on one line there.
     Assign {
         lhs: D,
         rhs: D,
@@ -171,10 +178,10 @@ pub enum Rule {
     Guard {
         one: D,
         two: D,
-        /// パターンの始まりの `Mark`。
+        /// The `Mark` where the pattern starts.
         start: u32,
     },
-    /// 腕の `=>` の後ろ。`guard` は、パターンの終わりの `Mark`。
+    /// What follows the `=>` of an arm. `guard` is the `Mark` where the pattern ends.
     Arm {
         one: D,
         wrap: D,
@@ -184,7 +191,7 @@ pub enum Rule {
         whole: bool,
         semi: u32,
     },
-    /// `名前: 型 = 値`
+    /// `name: type = value`
     Typed {
         decl: u32,
         prefix: u32,
@@ -195,11 +202,11 @@ pub enum Rule {
         open: D,
         whole: u32,
     },
-    /// 1 行の幅が（後続を除いて）収まれば `one`。
+    /// `one` if its width fits, not counting what follows.
     Fits { one: D, width: u32, vert: D },
-    /// 次の行なら 1 行に収まれば `next`。
+    /// `next` if it fits on one line there.
     Below { one: D, next: D },
-    /// `one` の先頭行が収まれば `one`。
+    /// `one` if its first line fits.
     Head { one: D, head: u32, vert: D },
 }
 
@@ -222,7 +229,7 @@ pub struct Ir<'a> {
     pub attr: Vec<Attr>,
     kids: Vec<D>,
     rules: Vec<Rule>,
-    /// Concat を組み立てるための作業用スタック。
+    /// The stack on which a Concat is built.
     stack: Vec<D>,
     /// The leaf on top of the stack (or below a `SPACE`) that `push_tok` may still extend.
     span: D,
@@ -243,7 +250,7 @@ pub const SEMI: D = 7;
 pub const LBRACE: D = 8;
 pub const RBRACE: D = 9;
 pub const BAR: D = 10;
-/// 行頭でなければ改行する。
+/// A line break unless already at the start of a line.
 pub const FRESH: D = 11;
 /// `{}`
 pub const BRACES: D = 12;
@@ -256,7 +263,7 @@ pub fn width_of(s: &str) -> u32 {
     }
 }
 
-/// 東アジアの全角などを 2 桁、結合文字を 0 桁と数える。
+/// Counts East Asian wide characters as 2 columns and combining marks as 0.
 fn char_width(c: char) -> u32 {
     match c as u32 {
         0..=0x2ff => 1,
@@ -389,7 +396,7 @@ impl<'a> Ir<'a> {
             },
         )
     }
-    /// トークンそのもの。コメントは見ない。
+    /// Just the token, ignoring comments.
     pub fn tok(&mut self, i: u32) -> D {
         let s = self.t.text(self.src, i);
         if matches!(self.t.kind[i as usize], T::Str | T::RawStr) {
@@ -452,7 +459,7 @@ impl<'a> Ir<'a> {
             let s = &self.src[c.start as usize..c.end as usize];
             return self.text(Kind::Comment(i), s);
         }
-        // 行コメントの後は必ず改行する。幅は折り方の判断に入れない。
+        // A line comment always ends its line. Its width does not affect how the code is broken.
         self.add(
             Kind::Comment(i),
             Attr {
@@ -492,7 +499,7 @@ impl<'a> Ir<'a> {
         self.span = NIL;
         self.stack.pop()
     }
-    /// `m` 以降に積んだものを連結する。
+    /// Concatenates what was pushed since `m`.
     pub fn cat(&mut self, m: usize) -> D {
         self.span = NIL;
         match self.stack.len() - m {
@@ -601,7 +608,7 @@ impl<'a> Ir<'a> {
             },
         )
     }
-    /// `one` が収まらなければ `rule` で選ぶ。`exp` は、割ったときの代表の形。
+    /// `one`, or what `rule` picks if it does not fit. `exp` stands for the broken shape.
     pub fn choice(&mut self, one: D, rule: Rule, exp: D, flat: u32) -> D {
         let mut a = self.attr[exp as usize];
         a.flat = cap(flat);
@@ -615,7 +622,7 @@ impl<'a> Ir<'a> {
         a.flat = cap(flat);
         self.add(Kind::Either { one, vert }, a)
     }
-    /// 収まれば `one`、駄目なら `vert`。
+    /// `one` if it fits, otherwise `vert`.
     pub fn either(&mut self, one: D, vert: D) -> D {
         let flat = self.flat(one);
         self.choice_of(one, vert, flat)
@@ -663,7 +670,8 @@ impl<'a> Ir<'a> {
     pub fn else_(&mut self, mark: u32, tok: u32) -> D {
         self.own_line(Kind::Else(mark, tok), 7)
     }
-    /// 前の要素に続けられなければ次の行へ移る葉。前の要素から見ると改行位置。
+    /// A leaf that moves to the next line if it cannot follow. A possible line break for what comes
+    /// before.
     fn own_line(&mut self, kind: Kind, w: u32) -> D {
         let d = self.leaf(kind, w);
         let a = &mut self.attr[d as usize];
@@ -682,7 +690,7 @@ impl<'a> Ir<'a> {
         let a = self.attr[x as usize];
         self.add(Kind::Tail(mark, d), a)
     }
-    /// 1 行の形を捨てたもの。
+    /// The shape without the one-line variant.
     pub fn broken(&self, d: D) -> D {
         match self.kind[d as usize] {
             Kind::Either { vert, .. } => vert,
@@ -692,7 +700,7 @@ impl<'a> Ir<'a> {
     pub fn set_head(&mut self, d: D, w: u32) {
         self.attr[d as usize].head = w;
     }
-    /// `mark` から積んだものを 1 行に置いた幅。
+    /// Width on one line of what was pushed since `mark`.
     pub fn open_width(&self, m: usize) -> u32 {
         self.stack[m..]
             .iter()
@@ -935,7 +943,7 @@ impl<'a> Later<'a> {
 #[derive(Default)]
 pub struct Printed {
     pub text: String,
-    /// 出したトークンの番号（足した文字は `u32::MAX`）と、出力での位置。
+    /// The printed tokens (`u32::MAX` for added text).
     pub toks: Vec<u32>,
     pub comments: Vec<u32>,
 }
@@ -943,10 +951,10 @@ pub struct Printed {
 struct Printer {
     /// Bytes, because short words are copied with a fixed length and then cut.
     out: Vec<u8>,
-    /// いまの行の始まり。
+    /// Start of the current line.
     line_start: usize,
     lines: u32,
-    /// いまの桁。行の先頭なら字下げの幅。
+    /// The current column. At the start of a line, the width of the indentation.
     col: u32,
     at_start: bool,
     space: bool,
@@ -1008,7 +1016,7 @@ impl Printer {
         self.col += w;
     }
     fn newline(&mut self, ind: u32) {
-        // 行末の空白は残さない
+        // No trailing whitespace
         self.out.push(b'\n');
         self.line_start = self.out.len();
         self.lines += 1;
@@ -1019,7 +1027,7 @@ impl Printer {
     fn cur(&self) -> u32 {
         self.col + (self.space && !self.at_start) as u32
     }
-    /// 複数行の文字列などを置いた後の桁。
+    /// Text that may span lines, such as a string, and the column after it.
     fn put_multi(&mut self, s: &str) {
         self.lead();
         self.out.extend_from_slice(s.as_bytes());
@@ -1032,7 +1040,7 @@ impl Printer {
             None => self.col += width_of(s),
         }
     }
-    /// いまの行が、字下げの直後の閉じ括弧だけか。
+    /// Does the current line have only closing brackets after the indentation?
     fn closes_only(&self, ind: u32) -> bool {
         let line = &self.out[self.line_start..];
         let t = line.trim_ascii_start();
@@ -1040,7 +1048,7 @@ impl Printer {
             .all(|c| matches!(c, b')' | b']' | b'}' | b'?' | b'>' | b' '))
             && self.col.saturating_sub(t.len() as u32) <= ind
     }
-    /// ブロックコメントと原文の写しで、2 行目以降の字下げをそろえる。
+    /// Adjusts the indentation of the later lines of a block comment or of copied source.
     fn reindent(
         &mut self,
         s: &str,
@@ -1054,7 +1062,7 @@ impl Printer {
         let first = it.next().unwrap_or("").trim_end();
         self.out.extend_from_slice(first.as_bytes());
         self.col += width_of(first);
-        // 行の始まりが文字列の中なら触らない
+        // Leave lines alone that start inside a string
         let mut pos = base + s.find('\n').map_or(s.len(), |i| i + 1);
         let mut si = 0;
         let mut lines: Vec<(&str, bool, Option<u32>)> = Vec::new();
@@ -1064,7 +1072,7 @@ impl Printer {
                 si += 1;
             }
             let end = pos + l.len();
-            // 行頭が文字列の中にある行
+            // A line whose start is inside a string
             let starts_in = strings.get(si).is_some_and(|r| r.0 < pos && pos < r.1);
             let blank = l.trim().is_empty();
             let w = (!blank).then(|| {
@@ -1082,13 +1090,14 @@ impl Printer {
         if min == u32::MAX {
             min = 0;
         }
-        // どの行も `*` で始まるコメントは、`/*` の `*` にそろえる
+        // If every line starts with `*`, align them with the `*` of `/*`
         let stars = stars && lines.iter().all(|l| l.0.trim_start().starts_with('*'));
         for (l, keep, w) in lines {
             self.newline(0);
             self.at_start = false;
             if keep {
-                self.out.extend_from_slice(l.strip_suffix('\r').unwrap_or(l).as_bytes());
+                self.out
+                    .extend_from_slice(l.strip_suffix('\r').unwrap_or(l).as_bytes());
                 self.col = width_of(l);
                 continue;
             }
@@ -1345,7 +1354,7 @@ pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) -> bool {
                         if !bar {
                             st.push(f(COMMA, true));
                         }
-                        // 最後の要素の後ろには `,` などが付く
+                        // The last item is followed by something like `,`
                         if all_flat || c + sep + w + if bar { 5 } else { 1 } < width {
                             st.push(f(SPACE, true));
                             c += sep;
@@ -1443,7 +1452,8 @@ pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) -> bool {
     fits
 }
 
-/// 行末の空白を落とす。doc コメントの、改行を表す 2 つ以上の空白は残す。
+/// Removes trailing whitespace, except the two or more spaces that mean a line break in doc
+/// comments.
 pub(crate) fn trim_comment(s: &str, k: CommentKind) -> &str {
     if matches!(k, CommentKind::OuterDoc | CommentKind::InnerDoc) && s.ends_with("  ") {
         s
@@ -1453,7 +1463,8 @@ pub(crate) fn trim_comment(s: &str, k: CommentKind) -> &str {
 }
 
 impl Ir<'_> {
-    /// 候補を 1 つ選ぶ。必ず選べる。2 番目は「一番外側を必ず割る」か。
+    /// Picks a shape; there always is one. The second value tells whether the outermost level must
+    /// break.
     fn choose(
         &self,
         rule: &Rule,
@@ -1584,7 +1595,7 @@ impl Ir<'_> {
                 let b = self.a(body);
                 let c = col + 1;
                 if guard.is_some_and(moved) {
-                    // ガードだけの行の後ろには続けない
+                    // Do not go on after a line that has only the guard
                     wrap
                 } else if b.flat < INF && c + b.flat < w {
                     one

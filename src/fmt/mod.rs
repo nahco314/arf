@@ -1,4 +1,5 @@
-//! 構文木から Doc を組む。各ノードの Doc は 1 度だけ組み、候補の間では番号で共有する。
+//! Builds Docs from the syntax tree. Each node gets its Doc once, and candidates share it by
+//! number.
 
 mod expr;
 mod few;
@@ -21,21 +22,21 @@ pub struct Fmt<'a> {
     t: &'a Tokens,
     tree: &'a Tree,
     cfg: &'a Config,
-    /// すでに Doc にしたコメント。
+    /// Comments that have become a Doc.
     taken: Vec<bool>,
-    /// 組み終えた式。0 はまだ。
+    /// Finished expressions. 0 means not yet.
     memo: Vec<D>,
-    /// マクロの引数の中か。トークンを足し引きしない。
+    /// Inside macro arguments, where no token may be added or removed.
     in_macro: bool,
-    /// 1 引数として渡されたとき、最後の要素だけを開けるチェーン。
+    /// Chains that can open just their last segment when passed as the only argument.
     hugs: Vec<(D, Hug)>,
-    /// 引数が 1 行に収まらないクロージャ。
+    /// Closures whose parameters do not fit on one line.
     wide_params: Vec<Id>,
-    /// いま組んでいる `macro_rules!` の腕を閉じるトークン。
+    /// The token that closes the current `macro_rules!` arm.
     arm_end: u32,
-    /// 本体を波括弧で包んでもよいクロージャの、そのままの形と包んだ形。
+    /// Closures whose body may be wrapped in braces: as they are, and wrapped.
     closures: Vec<(D, D)>,
-    /// 並べ替えてよいトークンの範囲。
+    /// Token ranges that may be reordered.
     pub reordered: Vec<(u32, u32)>,
     /// Whether `plain` may be used.
     shortcut: bool,
@@ -50,11 +51,11 @@ struct Hug {
     last_flat: u32,
 }
 
-/// 縦に並べる一覧の性質。
+/// How to print a list with one item per line.
 #[derive(Clone, Copy)]
 struct Vert {
     sep: D,
-    /// 最後の要素の後にも区切りを置くか。
+    /// Is there a separator after the last item too?
     trailing: bool,
     blanks: bool,
     align: bool,
@@ -125,7 +126,7 @@ fn attempt(
     ok
 }
 
-/// `rustfmt::skip` が付いているか。
+/// Is `rustfmt::skip` on it?
 pub(crate) fn is_skipped(src: &str, t: &Tokens, tree: &Tree, id: Id) -> bool {
     tree.children(id)
         .take_while(|&c| matches!(tree.kind(c), N::Attr | N::InnerAttr))
@@ -160,7 +161,7 @@ fn is_lit(k: T) -> bool {
 }
 
 impl<'a> Fmt<'a> {
-    // ---- 木とトークン ----
+    // ---- Tree and tokens ----
     #[inline]
     fn k(&self, id: Id) -> N {
         self.tree.kind(id)
@@ -186,7 +187,7 @@ impl<'a> Fmt<'a> {
     fn kids(&self, id: Id) -> Few<Id> {
         self.tree.children(id).collect()
     }
-    /// 属性を除いた子。
+    /// The children without attributes.
     fn parts(&self, id: Id) -> Few<Id> {
         self.tree
             .children(id)
@@ -203,8 +204,8 @@ impl<'a> Fmt<'a> {
         self.cfg.style_edition >= e
     }
 
-    // ---- コメント ----
-    /// `i` の直前にある、まだ出していないコメント。
+    // ---- Comments ----
+    /// The comments right before `i` that were not printed yet.
     fn pending(&self, i: u32) -> std::ops::Range<usize> {
         if self.t.flags[i as usize] & COMMENT == 0 {
             return 0..0;
@@ -229,19 +230,19 @@ impl<'a> Fmt<'a> {
         let c = &self.t.comments[c];
         self.src[c.start as usize..c.end as usize].contains('\n')
     }
-    /// トークンの範囲に、まだ出していないコメントがあるか。
+    /// Is there a comment in this token range that was not printed yet?
     fn comments_in(&self, lo: u32, hi: u32) -> bool {
         let c = &self.t.comments;
         let a = c.partition_point(|c| c.before < lo);
         let b = c.partition_point(|c| c.before < hi);
         (a..b).any(|i| !self.taken[i])
     }
-    /// `lo` の直前のものを除き、範囲の内側にコメントがあるか。
+    /// Is there a comment inside, not counting the ones right before `lo`?
     fn comments_inside(&self, id: Id) -> bool {
         self.comments_in(self.lo(id) + 1, self.hi(id))
     }
 
-    /// 規則が知らない隙間のコメント。その場に残す。後ろの空白まで含む。
+    /// A comment in a gap that no rule knows. It stays there. Includes the space after it.
     fn pre(&mut self, i: u32, deeper: bool) -> D {
         let r = self.pending(i);
         if r.is_empty() {
@@ -257,7 +258,7 @@ impl<'a> Fmt<'a> {
         let mut line = false;
         for c in r {
             let f = self.t.comments[c].flags;
-            // 1 行のブロックコメントは行内に置く
+            // Block comments of one line stay inline
             if line || f & NL != 0 && (self.is_line_comment(c) || self.is_tall(c)) {
                 self.ir.push(nl);
             } else if !(opener && self.ir.mark() == m) {
@@ -268,7 +269,7 @@ impl<'a> Fmt<'a> {
             line = self.is_line_comment(c);
         }
         if line {
-            // 閉じ括弧は字下げしない
+            // Do not indent a closing bracket
             let closer = matches!(self.tk(i), T::RParen | T::RBrack | T::RBrace | T::Gt);
             self.ir.push(if closer { FRESH } else { nl });
         } else if !matches!(
@@ -296,13 +297,13 @@ impl<'a> Fmt<'a> {
         self.ir.push_tok(i);
     }
 
-    // ---- 既定の空白 ----
-    /// 隣り合うトークンの間に空白を置くか。
+    // ---- Default spacing ----
+    /// Is there a space between two neighbouring tokens?
     fn gap(&self, a: u32, b: u32) -> bool {
         use T::*;
         let (ka, kb) = (self.tk(a), self.tk(b));
         let ja = b == a + 1 && self.joint(a);
-        // `->` `=>` の終わり
+        // The end of `->` or `=>`
         let arrow =
             ka == Gt && a > 0 && matches!(self.tk(a - 1), Minus | T::Eq) && self.joint(a - 1);
         let path_end =
@@ -321,7 +322,7 @@ impl<'a> Fmt<'a> {
                 T::Eq | Plus | Minus | Star | Slash | Percent | Caret | Amp | Pipe | Bang | Dot,
                 T::Eq,
             ) if ja => false,
-            // `..=` の後ろ
+            // After `..=`
             (T::Eq, _) if a > 0 && self.is_2(a - 1, Dot, T::Eq) => false,
             (_, Colon) => {
                 b + 1 < self.t.len() as u32
@@ -365,7 +366,7 @@ impl<'a> Fmt<'a> {
             (Dot, Dot) => !ja,
             (Dot, RBrace | If) => true,
             (Dot, _) => false,
-            // `1. ..2.` と `x.0 .0`
+            // `1. ..2.` and `x.0 .0`
             (T::Float, Dot) if self.text(a).ends_with('.') => true,
             (Int, Dot)
                 if !self.joint(a) && a > 0 && self.tk(a - 1) == Dot && self.tk(b + 1) == Int =>
@@ -374,7 +375,7 @@ impl<'a> Fmt<'a> {
             }
             (_, Dot) => matches!(ka, Comma | LBrace | Pipe | T::Eq | At | In | Dot),
             (Pub | Fn | Unsafe, LParen) => false,
-            // `mut(crate)` と `impl(in a::b)`
+            // `mut(crate)` and `impl(in a::b)`
             (Mut | Impl, LParen) => {
                 ka == Mut && a > 0 && self.tk(a - 1) == Amp
                     || !matches!(self.tk(b + 1), Crate | SelfLower | Super | In)
@@ -384,12 +385,12 @@ impl<'a> Fmt<'a> {
             _ => true,
         }
     }
-    /// 構文木の並びのまま、既定の空白で出す。
+    /// Prints the node in source order with the default spacing.
     fn generic(&mut self, id: Id) -> D {
         let n = self.tree.get(id);
         self.range(id, n.lo, n.hi)
     }
-    /// ノードの子とトークンのうち `lo..hi` に入るもの。
+    /// The child nodes and tokens that are in `lo..hi`.
     fn range(&mut self, id: Id, lo: u32, hi: u32) -> D {
         let m = self.ir.mark();
         let mut prev = None;
@@ -420,7 +421,7 @@ impl<'a> Fmt<'a> {
         }
         self.ir.cat(m)
     }
-    /// 木を見ずにトークンだけを既定の空白で出す。
+    /// Prints just the tokens with the default spacing, without looking at the tree.
     fn toks(&mut self, lo: u32, hi: u32) -> D {
         let m = self.ir.mark();
         for i in lo..hi {
@@ -432,7 +433,7 @@ impl<'a> Fmt<'a> {
         self.ir.cat(m)
     }
     fn raw(&mut self, lo: u32, hi: u32, shift: bool) -> D {
-        // 先頭のコメントは別に出す。
+        // The comments before it are printed separately.
         let p = self.pre(lo, true);
         let r = if self.t.comments.is_empty() {
             0..0
@@ -468,10 +469,10 @@ impl<'a> Fmt<'a> {
         }
     }
 
-    // ---- 一覧 ----
-    /// 要素の境目に、縦に並べないと置けないコメントがあるか。
+    // ---- Lists ----
+    /// Is there a comment between items that needs one item per line?
     fn list_comments(&self, items: &[Id], close: u32) -> bool {
-        // 行末にあるものは、ブロックコメントでも前の要素のもの
+        // At the end of a line, even a block comment belongs to the previous item
         let bad = |i: u32| {
             self.has_own(i)
                 || self.has_pending(i)
@@ -483,12 +484,12 @@ impl<'a> Fmt<'a> {
             bad(n.lo) || (self.tk(n.hi) == T::Comma && bad(n.hi))
         }) || bad(close)
     }
-    /// 自分の行を必要とするコメントが前にあるか。
+    /// Is there a comment before that needs its own line?
     fn has_own(&self, i: u32) -> bool {
         self.pending(i)
             .any(|c| self.is_line_comment(c) || self.t.comments[c].flags & NL != 0)
     }
-    /// 前のコメントを、行の切れ目を保って並べる。
+    /// The comments before, keeping their line breaks.
     fn own(&mut self, i: u32) -> D {
         let m = self.ir.mark();
         for c in self.pending(i) {
@@ -502,7 +503,7 @@ impl<'a> Fmt<'a> {
         }
         self.ir.cat(m)
     }
-    /// `own` の後ろに続けるための改行か空白。
+    /// The line break or space after `own`.
     fn own_sep(&self, i: u32) -> D {
         let r = self.t.comments_before(i);
         if !r.is_empty() && self.t.comments[r.end - 1].block && self.t.flags[i as usize] & NL == 0 {
@@ -511,7 +512,8 @@ impl<'a> Fmt<'a> {
             HARD
         }
     }
-    /// コメントで割れない一覧の要素を組む。末尾カンマの後ろのコメントは最後の要素に付ける。
+    /// The items of a list that no comment breaks. Comments after the trailing comma go to the last
+    /// item.
     fn list_docs(
         &mut self,
         items: &[Id],
@@ -529,7 +531,7 @@ impl<'a> Fmt<'a> {
         }
         docs
     }
-    /// 要素の後ろに付いた行内コメントを要素に含める。
+    /// Attaches the inline comments after an item to it.
     fn with_after(&mut self, d: D, next: u32) -> D {
         if !self.has_pending(next)
             || !matches!(
@@ -549,8 +551,8 @@ impl<'a> Fmt<'a> {
         self.ir.cat(m)
     }
 
-    /// `i` の前のコメントを積み、続けて要素を置くための改行も積む。
-    /// `item` が偽なら、コメントだけを積む。
+    /// Pushes the comments before `i`, and then the line break before an item.
+    /// If `item` is false, pushes only the comments.
     fn leading(&mut self, i: u32, first: &mut bool, blanks: bool, item: bool) {
         let nl = |f: u8, first: bool| {
             if f & BLANK != 0 && !first && blanks {
@@ -565,7 +567,7 @@ impl<'a> Fmt<'a> {
         for c in r {
             let x = self.t.comments[c];
             let own = x.flags & NL != 0 || *first;
-            // 同じ行に要素が続くブロックコメント
+            // A block comment with an item after it on the same line
             let inline = item && c + 1 == last && x.block && self.t.flags[i as usize] & NL == 0;
             if own {
                 self.ir.push(nl(x.flags, *first));
@@ -590,7 +592,7 @@ impl<'a> Fmt<'a> {
         }
     }
 
-    /// 縦に並べた要素を積む。どの要素も改行で始まる。
+    /// Pushes items one per line. Each starts with a line break.
     fn vertical(
         &mut self,
         items: &[Id],
@@ -599,7 +601,7 @@ impl<'a> Fmt<'a> {
         mut f: impl FnMut(&mut Self, Id) -> D,
     ) {
         let mut first = true;
-        // 続けて並ぶ行末コメント: (空白を入れる場所, 要素の幅)
+        // A run of trailing comments: (where to put spaces, width of the item)
         let mut run: Vec<(usize, u32)> = Vec::new();
         let mut width = INF;
         for (n, &x) in items.iter().enumerate() {
@@ -639,7 +641,7 @@ impl<'a> Fmt<'a> {
         self.leading(close, &mut first, v.blanks, false);
         self.align(&mut run);
     }
-    /// 直前の要素の行末コメントを積む。
+    /// Pushes the comments at the end of the previous item's line.
     fn trailing(&mut self, i: u32, first: bool, v: Vert, run: &mut Vec<(usize, u32)>, width: u32) {
         if first {
             return;
@@ -678,12 +680,12 @@ impl<'a> Fmt<'a> {
         }
     }
 
-    /// `open` 字下げした `body` 改行 `close`
+    /// `open`, indented `body`, line break, `close`
     fn block_of(&mut self, open: D, body: D, close: D) -> D {
         let b = self.ir.indent(body);
         self.ir.seq(&[open, b, HARD, close])
     }
-    /// `, ` で並べて積む。
+    /// Pushes items separated by `, `.
     fn commas(&mut self, docs: &[D]) {
         for (i, &d) in docs.iter().enumerate() {
             if i > 0 {
@@ -693,7 +695,7 @@ impl<'a> Fmt<'a> {
             self.ir.push(d);
         }
     }
-    /// 1 行か、1 要素 1 行。コメントがあれば縦。
+    /// One line or one item per line. With comments, always one item per line.
     fn simple_list(
         &mut self,
         open: u32,
@@ -728,7 +730,7 @@ impl<'a> Fmt<'a> {
             + 2 * docs.len().saturating_sub(1) as u32;
         self.ir.either_capped(one, v, sum <= cap || docs.len() == 1)
     }
-    /// `, ` 区切りの子。
+    /// Does the list end with a comma?
     fn has_trailing_comma(&self, close: u32) -> bool {
         self.tk(close - 1) == T::Comma
     }

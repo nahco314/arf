@@ -1,18 +1,20 @@
-//! 手書きの再帰下降パーサ。受理範囲は rustc より広く、意味上の誤りは指摘しない。
+//! A handwritten recursive descent parser. It accepts more than rustc and reports no semantic
+//! errors.
 //!
-//! 木は直接作らず、イベントの列を出してから行きがけ順の配列へ直す。左再帰は
-//! `precede` が後から親を差し込むことで表す。
+//! It does not build the tree directly. It emits events, which are then turned into an array in
+//! preorder. For left recursion, `precede` inserts a parent afterwards.
 
 use crate::lexer::{Error, JOINT, T, Tokens};
 use crate::tree::{N, Node, Tree};
 use std::collections::HashMap;
 
 pub struct Event {
-    /// Tombstone は無視する。
+    /// Tombstones are ignored.
     kind: N,
-    /// 開始なら最初のトークン、終了なら最後のトークンの次。
+    /// At the start, the first token. At the end, one past the last token.
     tok: u32,
-    /// 開始: 自分より外側に差し込まれた親のイベント番号（0 はなし）。終了: `CLOSE`。
+    /// At the start: the event of a parent inserted around this one (0 if none). At the end:
+    /// `CLOSE`.
     link: u32,
 }
 const CLOSE: u32 = u32::MAX;
@@ -22,8 +24,8 @@ type M = usize;
 #[derive(Clone, Copy)]
 struct Done(usize);
 
-/// 入れ子の上限。超えたら構文エラーと同じく、ファイルを変えずに終わる。
-/// wasm ではスタックの大きさが実行環境で決まるので、低くする。
+/// Limit on nesting. Beyond it, the file is left unchanged, as with a syntax error.
+/// Lower on wasm, where the host decides the size of the stack.
 const MAX_DEPTH: u32 = if cfg!(target_family = "wasm") {
     500
 } else {
@@ -47,7 +49,7 @@ struct Parser<'a> {
     src: &'a str,
     t: &'a Tokens,
     p: u32,
-    /// 読んでよい範囲の終わり。マクロの引数を読むときだけ狭まる。
+    /// End of the range to read. Only smaller while reading macro arguments.
     end: u32,
     ev: Vec<Event>,
     depth: u32,
@@ -76,7 +78,7 @@ pub fn parse_into(src: &str, t: &Tokens, buf: &mut Buffers, tree: &mut Tree) -> 
         macros: HashMap::new(),
         has_larrow: src.contains("<-"),
     };
-    // 0 番は「親なし」の印に使うので埋めておく。
+    // Fill number 0, because it means "no parent".
     p.ev.push(Event {
         kind: N::Tombstone,
         tok: 0,
@@ -151,9 +153,9 @@ fn build(buf: &mut Buffers, nodes: &mut Vec<Node>) {
 
 #[derive(Clone, Copy, PartialEq)]
 struct Ctx {
-    /// 構造体リテラルを許すか。
+    /// Are struct literals allowed?
     lit: bool,
-    /// 文の先頭か。ブロック状の式の後で二項演算子を続けない。
+    /// At the start of a statement, where no binary operator may follow a block-like expression.
     stmt: bool,
 }
 const EXPR: Ctx = Ctx {
@@ -178,7 +180,7 @@ enum Op {
 }
 
 impl<'a> Parser<'a> {
-    // ---- 基本 ----
+    // ---- Basics ----
     #[inline]
     fn nth(&self, n: u32) -> T {
         let i = self.p + n;
@@ -196,7 +198,7 @@ impl<'a> Parser<'a> {
     fn at(&self, k: T) -> bool {
         self.cur() == k
     }
-    /// 隙間なく続く記号の列か。
+    /// Is this a sequence of punctuation without gaps?
     fn at_seq(&self, ks: &[T]) -> bool {
         self.seq_from(0, ks)
     }
@@ -217,7 +219,7 @@ impl<'a> Parser<'a> {
             self.t.text(self.src, self.p + n)
         }
     }
-    /// 文脈で決まる語。
+    /// A contextual keyword.
     fn at_word(&self, w: &str) -> bool {
         self.word(0, w)
     }
@@ -277,7 +279,7 @@ impl<'a> Parser<'a> {
     }
     fn precede(&mut self, d: Done) -> M {
         let m = self.open();
-        // `build` が内側から外側へたどれるように、最も外側の親へつなぐ。
+        // Link to the outermost parent, so that `build` can walk from the inside out.
         self.ev[d.0].link = m as u32;
         m
     }
@@ -303,7 +305,7 @@ impl<'a> Parser<'a> {
         matches!(self.nth(n), T::Ident | T::RawIdent | T::MacroVar)
     }
     fn name(&mut self) -> R {
-        // `async` などは 2015 では普通の名前
+        // In 2015, `async` and the like are ordinary names
         if self.is_name(0) || matches!(self.cur(), T::Async | T::Await | T::Dyn) {
             self.bump();
             Ok(())
@@ -311,7 +313,7 @@ impl<'a> Parser<'a> {
             self.err("identifier")
         }
     }
-    /// `open` から `close` までを `,` 区切りで読む。
+    /// Reads items separated by `,` from `open` to `close`.
     fn list(&mut self, close: T, mut f: impl FnMut(&mut Self) -> R) -> R {
         self.bump();
         while !self.at(close) {
@@ -331,7 +333,7 @@ impl<'a> Parser<'a> {
         matches!(self.cur(), T::LParen | T::LBrace | T::LBrack)
     }
 
-    // ---- 属性と可視性 ----
+    // ---- Attributes and visibility ----
     fn attrs(&mut self) -> R {
         while self.at(T::Hash) && self.nth(1) == T::LBrack {
             let m = self.open();
@@ -352,7 +354,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
     fn attr_body(&mut self) -> R {
-        // 中身はトークンの列として扱い、解釈は整形側で行う。
+        // The contents are just tokens here. The formatter interprets them.
         while !self.at(T::RBrack) {
             if self.at_delim() {
                 self.p = self.t.pair[self.p as usize];
@@ -391,7 +393,7 @@ impl<'a> Parser<'a> {
         self.close(m, N::Vis);
     }
 
-    /// `mut(crate)`、`impl(in foo::bar)`（不安定）
+    /// `mut(crate)`, `impl(in foo::bar)` (unstable)
     fn at_restriction(&self) -> bool {
         matches!(self.cur(), T::Mut | T::Impl)
             && self.nth(1) == T::LParen
@@ -432,13 +434,13 @@ impl<'a> Parser<'a> {
         self.err("item")
     }
 
-    /// item なら読んで真を返す。属性は `m` の中に読んである。
+    /// Reads an item, if there is one. Its attributes are already inside `m`.
     fn item(&mut self, m: M) -> R<bool> {
         self.nested(|p| p.item_inner(m))
     }
     fn item_inner(&mut self, m: M) -> R<bool> {
         if self.is_name(0) && !self.contextual_item() {
-            // `foo! { .. }`、`macro_rules! name { .. }`
+            // `foo! { .. }`, `macro_rules! name { .. }`
             if self.at_word("macro_rules") && self.nth(1) == T::Bang && self.is_name(2) {
                 self.p += 3;
                 self.macro_rules()?;
@@ -449,7 +451,7 @@ impl<'a> Parser<'a> {
         }
         self.vis();
         if self.at_word("reuse") && (self.path_start(1) || matches!(self.nth(1), T::Lt | T::Impl)) {
-            // 関数の委譲（不安定）。原文のまま残す。
+            // Function delegation (unstable). Kept as it is.
             while !matches!(self.cur(), T::Semi | T::Eof)
                 && !(self.at(T::LBrace) && self.t.kind[self.p as usize - 1] != T::Colon)
             {
@@ -561,7 +563,7 @@ impl<'a> Parser<'a> {
         Ok(true)
     }
 
-    /// 識別子で始まるが item になり得るか。
+    /// Can this be an item even though it starts with an identifier?
     fn contextual_item(&self) -> bool {
         let t = self.text(0);
         match t {
@@ -583,7 +585,7 @@ impl<'a> Parser<'a> {
                         | T::Trait
                 ) || (t == "default" && self.word(1, "gen"))
             }
-            // マクロ変数を可視性として使う `$vis fn` など。
+            // A macro variable as visibility, such as `$vis fn`.
             _ => {
                 self.nth(0) == T::MacroVar
                     && (matches!(
@@ -611,7 +613,7 @@ impl<'a> Parser<'a> {
             _ => false,
         }
     }
-    /// 修飾子だけを挟んで `fn` が来るか。
+    /// Is this `fn` with only qualifiers before it?
     fn fn_ahead(&self) -> bool {
         let mut n = 0;
         while self.is_qualifier(n) {
@@ -723,7 +725,7 @@ impl<'a> Parser<'a> {
         Ok(N::Mod)
     }
     fn impl_generics(&self) -> bool {
-        // `impl <T as X>::Y {}` ではなく `impl<T> ..`
+        // `impl<T> ..`, not `impl <T as X>::Y {}`
         match self.nth(1) {
             T::Gt | T::Hash | T::Const | T::Lifetime => true,
             T::Ident | T::RawIdent | T::MacroVar => {
@@ -911,7 +913,7 @@ impl<'a> Parser<'a> {
         }
         Ok(())
     }
-    /// `anon`: 名前のない引数を許す（関数ポインタ）。
+    /// `anon`: parameters may lack a name (function pointers).
     fn param(&mut self, anon: bool) -> R {
         let m = self.open();
         self.attrs()?;
@@ -942,7 +944,7 @@ impl<'a> Parser<'a> {
             self.close(m, N::Param);
             return Ok(());
         }
-        // `pat: ty` か、型だけ（2015 の trait と関数ポインタ）。
+        // `pat: ty`, or just a type (2015 traits and function pointers).
         if self.at(T::Const) && self.nth(2) == T::Colon {
             self.bump();
         }
@@ -970,7 +972,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    // ---- ジェネリクス ----
+    // ---- Generics ----
     fn generics(&mut self) -> R {
         if !self.at(T::Lt) {
             return Ok(());
@@ -1118,7 +1120,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    // ---- パス ----
+    // ---- Paths ----
     fn at_path_start(&self) -> bool {
         self.path_start(0)
     }
@@ -1199,7 +1201,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
     fn paren_arg(&mut self) -> R {
-        // `Fn(name: T)`（不安定）
+        // `Fn(name: T)` (unstable)
         if (self.is_name(0) || self.at(T::Underscore))
             && self.nth(1) == T::Colon
             && !self.seq_from(1, &[T::Colon, T::Colon])
@@ -1276,7 +1278,7 @@ impl<'a> Parser<'a> {
             self.leaf(N::Name);
             return Ok(());
         }
-        // `Item = T`、`Item: Bound`、`Item<T> = U`
+        // `Item = T`, `Item: Bound`, `Item<T> = U`
         if self.is_name(0) && self.assoc_ahead() {
             let m = self.open();
             self.bump();
@@ -1337,7 +1339,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    // ---- 型 ----
+    // ---- Types ----
     fn ty(&mut self) -> R {
         self.nested(|p| p.ty_inner(true))
     }
@@ -1357,7 +1359,7 @@ impl<'a> Parser<'a> {
             }
             T::Amp => {
                 self.bump();
-                // `&&T` は入れ子の参照
+                // `&&T` is a nested reference
                 if self.at(T::Amp) {
                     self.ty_no_plus()?;
                 } else {
@@ -1474,7 +1476,7 @@ impl<'a> Parser<'a> {
                 }
                 if self.at_macro_call() {
                     self.macro_call()?;
-                    // MacroCall をそのまま型として使う
+                    // The MacroCall itself is the type
                     self.close(m, N::PathType);
                     return Ok(());
                 }
@@ -1490,7 +1492,7 @@ impl<'a> Parser<'a> {
         self.close(m, kind);
         Ok(())
     }
-    /// 2015 の `Trait + Send`
+    /// `Trait + Send` of 2015
     fn bare_bounds(&mut self, first: Done) -> R {
         let m = self.precede(first);
         while self.eat(T::Plus) {
@@ -1523,7 +1525,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    // ---- パターン ----
+    // ---- Patterns ----
     fn pat(&mut self) -> R {
         let m = self.open();
         let lead = self.at(T::Pipe);
@@ -1750,7 +1752,7 @@ impl<'a> Parser<'a> {
                 self.expr(EXPR)?;
                 self.close(g, N::Guard);
             }
-            // `(..)` は 1 要素のタプル
+            // `(..)` is a tuple with one element
             comma = self.eat(T::Comma);
             n += 1;
             if n == 1 && !comma && self.t.kind[self.p as usize - 1] == T::Dot {
@@ -1791,7 +1793,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    // ---- ブロックと文 ----
+    // ---- Blocks and statements ----
     fn block(&mut self) -> R {
         if !self.at(T::LBrace) {
             return self.err("`{`");
@@ -1808,7 +1810,7 @@ impl<'a> Parser<'a> {
             Ok(())
         })
     }
-    /// 1 つの文。最後の式も `ExprStmt`（セミコロンなし）になる。
+    /// One statement. The final expression is an `ExprStmt` too, without a semicolon.
     fn stmt(&mut self) -> R {
         if self.at(T::Semi) {
             self.leaf(N::Empty);
@@ -1853,27 +1855,27 @@ impl<'a> Parser<'a> {
             self.err("`;`")
         }
     }
-    /// セミコロンなしで次の文へ進めるなら真。
+    /// Can the next statement follow without a semicolon?
     fn expr_stmt(&mut self) -> R<bool> {
         let lo = self.p;
         self.expr(STMT)?;
         let last = self.t.kind[self.p as usize - 1];
         if last != T::RBrace {
-            // `foo![..]` や `foo!(..)` は `;` が要るが、マクロ内では最後に来る。
+            // `foo![..]` and `foo!(..)` need a `;`, but may come last in a macro.
             return Ok(false);
         }
         Ok(self.block_like_from(lo))
     }
-    /// `lo` から直前までが、`;` のいらない式 1 つか。
+    /// Is everything since `lo` one expression that needs no `;`?
     fn block_like_from(&self, lo: u32) -> bool {
-        // 最後に閉じた式のイベントを見る。
+        // Look at the event of the expression that was closed last.
         let e = &self.ev[self.ev.len() - 1];
         match e.kind {
             N::BlockExpr | N::If | N::Match | N::While | N::Loop | N::For => {}
             N::MacroCall => {}
             _ => return false,
         }
-        // 開始位置が文の先頭と同じであること（`x = if .. {}` などを除く）。
+        // It must start where the statement starts, unlike in `x = if .. {}`.
         let mut depth = 0i32;
         for ev in self.ev.iter().rev() {
             if ev.kind == N::Tombstone {
@@ -1887,11 +1889,11 @@ impl<'a> Parser<'a> {
         false
     }
 
-    // ---- 式 ----
+    // ---- Expressions ----
     fn expr(&mut self, c: Ctx) -> R {
         self.nested(|p| p.expr_bp(0, c)).map(|_| ())
     }
-    /// 次の二項演算子: (種類, トークン数, 左の強さ, 右の強さ)
+    /// The next binary operator: (kind, number of tokens, left power, right power)
     fn peek_op(&self) -> Option<(Op, u32, u8, u8)> {
         use T::*;
         let j = self.nth(0) != Eof && self.joint(0);
@@ -1936,7 +1938,7 @@ impl<'a> Parser<'a> {
         let inner = Ctx { stmt: false, ..c };
         let mut lhs;
         if self.at_range() {
-            // `..`、`..x`、`..=x`
+            // `..`, `..x`, `..=x`
             let m = self.open();
             self.eat_range();
             if self.at_expr_start(inner) {
@@ -1993,7 +1995,8 @@ impl<'a> Parser<'a> {
             k => is_lit(k) || self.at_path_start(),
         }
     }
-    /// 前置演算子つきの式。2 番目はブロック状（後ろに演算子を続けない）か。
+    /// An expression with prefix operators. The second value tells whether it is block-like, so
+    /// that no operator follows.
     fn unary(&mut self, c: Ctx) -> R<(Done, bool)> {
         let inner = Ctx { stmt: false, ..c };
         if self.at_range() {
@@ -2023,7 +2026,7 @@ impl<'a> Parser<'a> {
             }
             T::Hash if self.nth(1) == T::LBrack => {
                 self.attrs()?;
-                // 属性は続く式のノードの外側に置く
+                // Attributes go outside of the node of the expression
                 let (_, b) = self.nested(|p| p.unary(c))?;
                 Ok((self.close(m, N::ExprStmt), b))
             }
@@ -2033,7 +2036,7 @@ impl<'a> Parser<'a> {
     fn postfix(&mut self, c: Ctx) -> R<(Done, bool)> {
         let (mut d, block_like) = self.atom(c)?;
         if c.stmt && block_like {
-            // 文の先頭のブロックには `.` と `?` だけが続く。
+            // Only `.` and `?` can follow a block at the start of a statement.
             if !(self.at(T::Dot) && !self.at_range()) && !self.at(T::Question) {
                 return Ok((d, true));
             }
@@ -2069,7 +2072,7 @@ impl<'a> Parser<'a> {
                             self.bump();
                             N::FieldExpr
                         }
-                        // `x.match {}` などの後置構文
+                        // Postfix syntax such as `x.match {}`
                         T::Use => {
                             self.bump();
                             N::Await
@@ -2113,7 +2116,7 @@ impl<'a> Parser<'a> {
         self.close(m, N::Args);
         Ok(())
     }
-    /// パスの後に `!` と括弧が続くか。
+    /// Do `!` and a bracket follow the path?
     fn at_macro_call(&self) -> bool {
         if !self.at_path_start() {
             return false;
@@ -2144,7 +2147,7 @@ impl<'a> Parser<'a> {
         }
         self.nth(n) == T::Bang && matches!(self.nth(n + 1), T::LParen | T::LBrace | T::LBrack)
     }
-    /// `builtin # name(..)`（不安定）
+    /// `builtin # name(..)` (unstable)
     fn at_builtin(&self) -> bool {
         self.at_word("builtin")
             && self.nth(1) == T::Hash
@@ -2167,7 +2170,7 @@ impl<'a> Parser<'a> {
         self.macro_body();
         Ok(self.close(m, N::MacroCall))
     }
-    /// 波括弧の本体は常にトークンのまま。それ以外は引数として読めるか試す。
+    /// A body in braces always stays as tokens. Anything else is tried as arguments.
     fn macro_body(&mut self) {
         let at = self.p;
         if self.at(T::LBrace) || self.macros.get(&at) == Some(&MacroResult::Opaque) {
@@ -2194,7 +2197,7 @@ impl<'a> Parser<'a> {
         }
     }
     fn macro_args(&mut self, close: u32) -> R {
-        // `<-` はマクロから見ると 1 つのトークンなので、式として離してはいけない
+        // To a macro, `<-` is a single token, so it must not be split as in an expression
         if self.has_larrow && (self.p..close).any(|i| self.t.is_larrow(i)) {
             return self.err("no `<-`");
         }
@@ -2218,7 +2221,7 @@ impl<'a> Parser<'a> {
         }
         Ok(())
     }
-    /// rustfmt と同じ順に試す: キーワード単体、式、型、パターン、item。
+    /// Tries, in the same order as rustfmt: a lone keyword, expression, type, pattern, item.
     fn macro_arg(&mut self) -> R {
         if is_keyword(self.cur())
             && matches!(self.nth(1), T::Comma | T::Eof)
@@ -2259,11 +2262,11 @@ impl<'a> Parser<'a> {
         }
         Ok(())
     }
-    /// 腕の本体。item の列、文の列の順に試し、どちらでもなければトークンのまま。
+    /// The body of an arm. Tries items, then statements; otherwise it stays as tokens.
     fn macro_arm_body(&mut self) {
         let (at, close) = (self.p, self.t.pair[self.p as usize]);
         let (end0, e0, d0) = (self.end, self.ev.len(), self.depth);
-        // `$( … )*` は Rust の構文にならない
+        // `$( … )*` is not Rust syntax
         if self.t.kind[at as usize..close as usize].contains(&T::Dollar) {
             self.token_tree();
             return;
@@ -2295,7 +2298,7 @@ impl<'a> Parser<'a> {
         }
         self.token_tree();
     }
-    /// `(matcher) => {body}` の列。形が違えばトークンのまま。
+    /// A list of `(matcher) => {body}`. Stays as tokens if it looks different.
     fn macro_arms(&mut self) -> R {
         let (open, close) = (self.p, self.t.pair[self.p as usize]);
         let e0 = self.ev.len();
@@ -2418,7 +2421,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 self.expect(Colon, "`:`")?;
                 self.close(l, N::Label);
-                // ラベルはループの外側の BlockExpr に包む。
+                // The label goes into a BlockExpr around the loop.
                 match self.cur() {
                     Loop | While | For | LBrace => {
                         self.atom(c)?;
@@ -2432,7 +2435,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 self.pat()?;
                 self.expect(Eq, "`=`")?;
-                // `&&` より弱い演算子は取り込まない
+                // Leave out operators weaker than `&&`
                 self.nested(|p| p.expr_bp(8, Ctx { stmt: false, ..c }))?;
                 N::LetCond
             }
@@ -2448,7 +2451,7 @@ impl<'a> Parser<'a> {
                     return self.closure(m).map(|d| (d, false));
                 }
                 if self.at(Move) && self.nth(1) == LParen {
-                    // `move(expr)`（不安定）
+                    // `move(expr)` (unstable)
                     let f = self.open();
                     self.bump();
                     self.close(f, N::MacroKeyword);
@@ -2525,7 +2528,7 @@ impl<'a> Parser<'a> {
                 }
             }
             _ if self.at(Lt) || self.at_path_start() => {
-                // MacroCall が式そのものになるので、開いた m は使わない。
+                // The MacroCall itself is the expression, so the opened m is not used.
                 if self.at_macro_call() {
                     let d = self.macro_call()?;
                     return Ok((d, self.t.kind[self.p as usize - 1] == RBrace));
@@ -2550,7 +2553,7 @@ impl<'a> Parser<'a> {
     fn contextual_expr(&self, c: Ctx) -> bool {
         match self.text(0) {
             "yield" | "become" => {
-                // 識別子としての利用（古い edition）を避ける
+                // Not when used as an identifier (old editions)
                 !matches!(self.nth(1), T::Dot | T::Eq | T::Colon) && {
                     let next = Parser {
                         src: self.src,
@@ -2575,7 +2578,7 @@ impl<'a> Parser<'a> {
             _ => false,
         }
     }
-    /// `return` などの後に式があれば読む。
+    /// Reads the expression after `return` and the like, if there is one.
     fn opt_operand(&mut self, c: Ctx) -> R {
         let c = Ctx { stmt: false, ..c };
         if self.at_expr_start(c) {
@@ -2612,7 +2615,7 @@ impl<'a> Parser<'a> {
         self.block()?;
         if self.eat(T::Else) {
             if self.at(T::If) {
-                // `else if` の列は長くなり得るが、深さの上限で守る。
+                // A sequence of `else if` can be long. The depth limit covers it.
                 self.nested(|p| {
                     let m = p.open();
                     let k = p.if_expr()?;
@@ -2645,7 +2648,7 @@ impl<'a> Parser<'a> {
             let mut need_comma = false;
             if self.at_seq(&[T::Eq, T::Gt]) {
                 self.p += 2;
-                // `{}` で始まる本体の後ではカンマがなくてもよい。
+                // The comma is optional after a body that starts with `{}`.
                 need_comma = !self.expr_stmt()?;
             }
             self.close(a, N::Arm);

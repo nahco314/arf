@@ -1,4 +1,4 @@
-//! パターン。
+//! Patterns.
 
 use super::*;
 
@@ -29,7 +29,7 @@ impl Fmt<'_> {
         }
     }
     fn or_pat(&mut self, id: Id) -> D {
-        // 先頭の `|` は落とす
+        // Drop the leading `|`
         let lead = self.pre(self.lo(id), true);
         let d = self.or_pat_list(id);
         self.ir.seq(&[lead, d])
@@ -89,7 +89,7 @@ impl Fmt<'_> {
         let v = build(self, HARD);
         self.ir.either(one, v)
     }
-    /// 詰め込んで並べてよい短いパターン。
+    /// Short patterns that may be packed onto lines.
     fn is_short(&self, id: Id) -> bool {
         match self.k(id) {
             N::WildPat | N::RestPat | N::LitPat | N::ConstPat => true,
@@ -144,7 +144,7 @@ impl Fmt<'_> {
         let one = self.ir.row(o, &docs, c);
         let mut v = self.ir.column(head, &docs, RBRACE, !rest);
         if rest && docs.len() > 1 && sum > self.cfg.cap(18) && sum - 4 <= self.cfg.cap(18) {
-            // `..` を足して上限を超えただけなら、中身は 1 行のまま
+            // If only the added `..` exceeds the limit, the fields stay on one line
             let b = self.ir.row(HARD, &docs, NIL);
             v = self.block_of(head, b, RBRACE);
         }
@@ -152,7 +152,7 @@ impl Fmt<'_> {
     }
     fn tuple_pat(&mut self, id: Id) -> D {
         let k = self.kids(id);
-        // ガードなどを含む並びはそのまま
+        // Keep sequences with anything unknown as they are
         if k.iter().any(|&x| self.k(x) == N::Guard) {
             return self.generic(id);
         }

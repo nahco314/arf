@@ -1,4 +1,4 @@
-//! 型、パス、ジェネリクス、関数の引数。
+//! Types, paths, generics and function parameters.
 
 use super::*;
 
@@ -12,7 +12,7 @@ impl Fmt<'_> {
                     && self.k(x) == N::TupleType
                     && !self.list_comments(&items, n.hi - 1)
                 {
-                    // `Vec<(` と続けて開く
+                    // Open as `Vec<(`
                     let (o, d, c) = (self.tok(n.lo), self.node(x), self.tok(n.hi - 1));
                     return self.ir.seq(&[o, d, c]);
                 }
@@ -77,7 +77,7 @@ impl Fmt<'_> {
     pub(super) fn param(&mut self, id: Id) -> D {
         self.with_inline_attr(id)
     }
-    /// 1 つだけの属性を、同じ行に置く。
+    /// Keeps a single attribute on the same line.
     pub(super) fn with_inline_attr(&mut self, id: Id) -> D {
         if !self.has_attr(id) {
             return self.generic(id);
@@ -108,7 +108,7 @@ impl Fmt<'_> {
             flat,
         )
     }
-    /// `A + B` を 1 行か、`+` を行頭にして縦。
+    /// `A + B` on one line, or one per line with a leading `+`.
     pub(super) fn bounds(&mut self, id: Id) -> D {
         let xs = self.kids(id);
         if xs.is_empty() {
@@ -120,7 +120,7 @@ impl Fmt<'_> {
         if self.hi(*xs.last().unwrap()) > end {
             return d;
         }
-        // 余分な `+`
+        // A redundant `+`
         let p = self.tok(end);
         self.ir.seq(&[d, SPACE, p])
     }
@@ -153,14 +153,14 @@ impl Fmt<'_> {
         let v = self.ir.seq(&[docs[0], rest]);
         self.ir.either(one, v)
     }
-    /// 式の中のパス。型引数は、1 行にできるなら割らない。
+    /// A path in an expression. Does not break the generic arguments if they fit on one line.
     pub(super) fn path(&mut self, id: Id) -> D {
         let d = self.generic(id);
         let flat = self.ir.flat(d);
         if !self.ir.a(d).can_break || flat >= INF {
             return d;
         }
-        // 後ろの引数を先に開く。それ自身が収まらないときだけ割る
+        // Open the arguments that follow first. Break this only if it does not fit by itself
         let one = self.ir.flatten(d);
         self.ir.choice(
             one,

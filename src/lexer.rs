@@ -1,36 +1,37 @@
-//! 字句解析器。空白はトークンにせず `flags` に畳み、コメントは別の列に置く。
+//! The lexer. Whitespace is folded into `flags` instead of becoming tokens, and comments go to a
+//! separate list.
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[repr(u8)]
 #[rustfmt::skip]
 pub enum T {
     Eof, Ident, RawIdent, MacroVar, Lifetime, Int, Float, Str, RawStr, Char,
-    // 記号は 1 文字ずつ。隣と連結しているかは JOINT で分かる。
+    // Punctuation is one character each. JOINT tells whether it touches the next token.
     LParen, RParen, LBrace, RBrace, LBrack, RBrack,
     Semi, Comma, Dot, Colon, Eq, Bang, Lt, Gt, Minus, Plus, Star, Slash, Percent,
     Caret, Amp, Pipe, At, Hash, Question, Dollar, Tilde, Backslash, Underscore,
-    // 予約語
+    // Keywords
     As, Break, Const, Continue, Crate, Else, Enum, Extern, False, Fn, For, If, Impl, In,
     Let, Loop, Match, Mod, Move, Mut, Pub, Ref, Return, SelfLower, SelfUpper, Static,
     Struct, Super, Trait, True, Type, Unsafe, Use, Where, While, Async, Await, Dyn,
 }
 
-/// 直前に改行がある。
+/// There is a line break before.
 pub const NL: u8 = 1;
-/// 直前（コメントがあれば最後のコメントとの間）に空行がある。
+/// There is a blank line before (after the last comment, if there are comments).
 pub const BLANK: u8 = 2;
-/// 直前にコメントがある。
+/// There is a comment before.
 pub const COMMENT: u8 = 4;
-/// 次のトークンと隙間なく続く。
+/// The next token follows without a gap.
 pub const JOINT: u8 = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CommentKind {
     Line,
     Block,
-    /// `///` と `/** */`
+    /// `///` and `/** */`
     OuterDoc,
-    /// `//!` と `/*! */`
+    /// `//!` and `/*! */`
     InnerDoc,
 }
 
@@ -38,11 +39,11 @@ pub enum CommentKind {
 pub struct Comment {
     pub start: u32,
     pub end: u32,
-    /// このコメントの直後のトークン。
+    /// The token right after the comment.
     pub before: u32,
     pub kind: CommentKind,
     pub block: bool,
-    /// `NL` と `BLANK` の意味はトークンと同じ。
+    /// `NL` and `BLANK` mean the same as for tokens.
     pub flags: u8,
 }
 
@@ -58,10 +59,10 @@ pub struct Tokens {
     pub flags: Vec<u8>,
     pub start: Vec<u32>,
     pub end: Vec<u32>,
-    /// 括弧の相手。括弧でなければ 0。
+    /// The matching bracket, or 0 for anything else.
     pub pair: Vec<u32>,
     pub comments: Vec<Comment>,
-    /// `#!` 行または frontmatter の終わり。
+    /// End of the `#!` line or the frontmatter.
     pub prologue: u32,
 }
 
@@ -84,7 +85,7 @@ impl Tokens {
     pub fn text<'a>(&self, src: &'a str, i: u32) -> &'a str {
         &src[self.start[i as usize] as usize..self.end[i as usize] as usize]
     }
-    /// 2015 では `async` と `await` は識別子。
+    /// In 2015, `async` and `await` are identifiers.
     pub fn demote_async(&mut self) {
         use T::*;
         for i in 0..self.kind.len() - 1 {
@@ -97,8 +98,8 @@ impl Tokens {
             }
         }
     }
-    /// `i` と次のトークンで、離せない 1 つの記号になっているか。
-    /// 離してもよい場合がある `&&` `||` `>=` は含めない。
+    /// Do `i` and the next token form one operator that must not be split?
+    /// Leaves out `&&`, `||` and `>=`, which may be split in some places.
     pub fn is_glued(&self, i: u32) -> bool {
         use T::*;
         let i = i as usize;
@@ -118,7 +119,7 @@ impl Tokens {
         let i = i as usize;
         self.kind[i] == T::Lt && self.flags[i] & JOINT != 0 && self.kind[i + 1] == T::Minus
     }
-    /// トークン `i` の直前にあるコメントの範囲。
+    /// The comments right before token `i`.
     pub fn comments_before(&self, i: u32) -> std::ops::Range<usize> {
         if self.flags[i as usize] & COMMENT == 0 {
             return 0..0;
@@ -138,7 +139,7 @@ fn is_ident_start(c: char) -> bool {
 fn is_ident_continue(c: char) -> bool {
     c == '_' || c.is_alphanumeric() || (!c.is_ascii() && is_other_continue(c))
 }
-/// `is_alphanumeric` に入らない XID_Continue（結合文字など）を緩く受け入れる。
+/// Loosely accepts XID_Continue characters that `is_alphanumeric` lacks, such as combining marks.
 fn is_other_continue(c: char) -> bool {
     !c.is_whitespace()
         && !c.is_control()
@@ -273,10 +274,10 @@ impl<'a> Lexer<'a> {
             .map_or(self.b.len(), |n| at + n)
     }
 
-    /// `#!` 行と frontmatter を読み飛ばす。
+    /// Skips the `#!` line and the frontmatter.
     fn prologue(&mut self) -> R<()> {
         if self.b.starts_with(b"#!") {
-            // `#![attr]` は属性。間に空白やコメントがあってもよい。
+            // `#![attr]` is an attribute, even with spaces or comments in between.
             let mut rest = self.src[2..].trim_start();
             while rest.starts_with("//") {
                 rest = rest.split_once('\n').map_or("", |(_, r)| r).trim_start();
@@ -320,7 +321,7 @@ impl<'a> Lexer<'a> {
 
     fn run(&mut self) -> R<()> {
         loop {
-            // 空白とコメント
+            // Whitespace and comments
             let mut flags = 0u8;
             let gap = self.pos;
             let mut nls = 0u32;
@@ -460,7 +461,7 @@ impl<'a> Lexer<'a> {
             b'0'..=b'9' => {
                 let k = self.number();
                 let n = self.out.kind.len();
-                // `x.0. await` の `0.` は小数ではない
+                // The `0.` of `x.0. await` is not a float
                 let field = k == T::Float
                     && self.b[self.pos - 1] == b'.'
                     && n > 1
@@ -553,7 +554,7 @@ impl<'a> Lexer<'a> {
         let s = self.pos;
         if self.b[s] >= 0x80 {
             let ch = self.src[s..].chars().next().unwrap();
-            // 絵文字などの不正な識別子は rustc と同じく拒む。
+            // Reject invalid identifiers such as emoji, like rustc.
             if !is_ident_start(ch) {
                 return err(s, format!("unknown start of token: {ch:?}"));
             }
@@ -584,7 +585,7 @@ impl<'a> Lexer<'a> {
         Ok(())
     }
 
-    /// `r` の後。raw 文字列か raw 識別子。どちらでもなければ None。
+    /// After an `r`: a raw string or a raw identifier, or None if it is neither.
     fn raw(&mut self, s: usize) -> R<Option<T>> {
         let hashes = self.b[self.pos..]
             .iter()
@@ -629,7 +630,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// `open` は開き引用符の位置。
+    /// `open` is the position of the opening quote.
     fn string(&mut self, open: usize, quote: u8) -> R<()> {
         let mut p = open + 1;
         loop {
@@ -654,7 +655,7 @@ impl<'a> Lexer<'a> {
         )
     }
 
-    /// 文字リテラルかライフタイム。
+    /// A character literal or a lifetime.
     fn quote(&mut self) -> R<T> {
         let s = self.pos;
         let mut it = self.src[s + 1..].chars();
@@ -675,7 +676,7 @@ impl<'a> Lexer<'a> {
             if self.at(self.pos) != b'\'' {
                 return Ok(T::Lifetime);
             }
-            // 結合文字を含む文字リテラル
+            // A character literal with combining marks
             self.pos += 1;
             return Ok(T::Char);
         }
@@ -702,7 +703,7 @@ impl<'a> Lexer<'a> {
         let mut kind = T::Int;
         if self.at(self.pos) == b'.' {
             let n = self.at(self.pos + 1);
-            // `1..2`、`1.foo()` は整数。`1.` は浮動小数。
+            // `1..2` and `1.foo()` start with an integer. `1.` is a float.
             if n != b'.' && (CLASS[n as usize] & (ID | DIGIT)) != ID && n < 0x80 {
                 kind = T::Float;
                 self.pos += 1;

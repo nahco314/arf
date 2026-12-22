@@ -1,16 +1,17 @@
-//! 文、item、属性。
+//! Statements, items and attributes.
 
 use super::*;
 
 impl Fmt<'_> {
-    // ---- 属性 ----
+    // ---- Attributes ----
     pub(super) fn has_attr(&self, id: Id) -> bool {
         self.tree
             .children(id)
             .next()
             .is_some_and(|c| self.k(c) == N::Attr)
     }
-    /// 属性を 1 行ずつ置き、残りを `f` で組む。`f` の 3 番目は属性の後の最初のトークン。
+    /// Puts each attribute on its own line and builds the rest with `f`, whose third argument is
+    /// the first token after them.
     pub(super) fn with_attrs(&mut self, id: Id, f: impl FnOnce(&mut Self, Id, u32) -> D) -> D {
         if !self.has_attr(id) {
             return f(self, id, self.lo(id));
@@ -30,7 +31,7 @@ impl Fmt<'_> {
                 self.between(self.lo(a));
             }
             any = true;
-            // 続けて書かれた `#[derive(…)]` は 1 つにまとめる
+            // Merge `#[derive(…)]` attributes in a row
             let mut j = i + 1;
             while j < attrs.len()
                 && self.is_derive(attrs[j - 1])
@@ -70,7 +71,7 @@ impl Fmt<'_> {
         let c = self.tok(hi - 1);
         self.ir.seq(&[l, c])
     }
-    /// 属性の後ろのコメントと改行。空行は詰める。
+    /// Comments and line break after an attribute. Blank lines are removed.
     fn between(&mut self, i: u32) {
         let mut first = false;
         self.leading(i, &mut first, false, true);
@@ -84,7 +85,7 @@ impl Fmt<'_> {
         };
         if !self.is_meta(body, n.hi - 1) {
             let d = self.toks(n.lo, body);
-            // 中身が分からない属性は、割れていれば原文のまま残す
+            // If an attribute is not understood and spans lines, it stays as it is
             let multi = (body + 1..n.hi).any(|i| self.t.flags[i as usize] & NL != 0);
             let b = if multi {
                 self.raw(body, n.hi, false)
@@ -98,7 +99,7 @@ impl Fmt<'_> {
         let c = self.tok(n.hi - 1);
         self.ir.seq(&[o, b, c])
     }
-    /// `path`、`path = 値`、`path(一覧)`、リテラルのどれかか。
+    /// Is this `path`, `path = value`, `path(list)` or a literal?
     fn is_meta(&self, lo: u32, hi: u32) -> bool {
         if lo >= hi {
             return false;
@@ -165,7 +166,7 @@ impl Fmt<'_> {
         let o = self.tok(i);
         self.meta_list(path, o, &items, hi, self.text(lo) == "derive")
     }
-    /// `path(` から、`hi` の手前の `)` まで。
+    /// From `path(` to the `)` before `hi`.
     fn meta_list(&mut self, path: D, o: D, items: &[(u32, u32)], hi: u32, derive: bool) -> D {
         let bad = |f: &Self, i: u32| {
             f.pending(i)
@@ -207,7 +208,7 @@ impl Fmt<'_> {
         let trailing = derive || self.has_trailing_comma(hi - 1);
         let vert = self.ir.column(o, &docs, c, trailing);
         let l = if docs.len() == 1 && self.ir.a(docs[0]).can_break {
-            // 1 つだけなら、中を開く
+            // If there is only one, open its contents
             let h = self.ir.force(docs[0]);
             let hug = self.ir.seq(&[o, h, c]);
             let head = self.ir.a(hug).head;
@@ -235,7 +236,7 @@ impl Fmt<'_> {
         is_skipped(self.src, self.t, self.tree, id)
     }
 
-    // ---- 文と item の並び ----
+    // ---- Sequences of statements and items ----
     pub(super) fn file(&mut self) -> D {
         let m = self.ir.mark();
         self.statements(0, self.t.len() as u32 - 1);
@@ -257,7 +258,7 @@ impl Fmt<'_> {
             }
             let lo = self.lo(s);
             if self.k(s) == N::Empty {
-                // 余分な `;` は落とす
+                // Drop redundant `;`
                 self.leading(lo, &mut first, true, false);
                 continue;
             }
@@ -277,7 +278,7 @@ impl Fmt<'_> {
             self.ir.push(d);
         }
         self.leading(close, &mut first, true, false);
-        // ファイルの先頭と末尾
+        // Start and end of the file
         if parent == 0 {
             if self.ir.mark() > m {
                 self.ir.replace(m, NIL);
@@ -285,11 +286,11 @@ impl Fmt<'_> {
             }
         }
     }
-    /// 並べ替えた宣言。行末のコメントと doc コメントは宣言と一緒に動く。
+    /// Sorted declarations. Trailing comments and doc comments move along.
     fn sorted_run(&mut self, items: &[Id], order: &[usize], first: &mut bool) {
         let lo = self.lo(items[0]);
         self.reordered.push((lo, self.hi(items[items.len() - 1])));
-        // 先頭の宣言のものではないコメントは、その場に残す
+        // Comments that do not belong to the first declaration stay in place
         let r = self.pending(lo);
         let doc = r
             .clone()
@@ -453,7 +454,7 @@ impl Fmt<'_> {
     pub(super) fn vis(&mut self, id: Id) -> D {
         self.toks(self.lo(id), self.hi(id))
     }
-    /// 名前までの見出し。`lo..hi`
+    /// The header up to the name, `lo..hi`
     fn head(&mut self, id: Id, lo: u32, hi: u32) -> D {
         self.range(id, lo, hi)
     }
@@ -467,11 +468,12 @@ impl Fmt<'_> {
         if preds.is_empty() {
             return None;
         }
-        // `where` の前のコメントは見出しの続き。先頭の改行か空白は呼ぶ側が置く。
+        // Comments before `where` continue the header. The caller puts the line break or space
+        // before it.
         let kw = self.ir.tok(self.lo(w));
         let m = self.ir.mark();
         let close = self.hi(w);
-        // 節の後ろのコメントは、後続のトークンのもの
+        // Comments after the clause belong to the token that follows
         let mut first = true;
         for (i, &p) in preds.iter().enumerate() {
             self.leading(self.lo(p), &mut first, !self.style(Edition::E2024), true);
@@ -485,7 +487,7 @@ impl Fmt<'_> {
                 self.leading(c, &mut first, false, false);
             }
         }
-        // 最後の条件の行末のコメント
+        // Trailing comment of the last predicate
         if self.t.flags[close as usize] & NL != 0 || self.has_own(close) {
             for c in self.pending(close) {
                 if self.t.comments[c].flags & NL != 0 {
@@ -568,7 +570,7 @@ impl Fmt<'_> {
         let wc = self.where_comments(id);
         let r = self.ir.seq(&[r, wc]);
         let w = self.where_(id, body.is_some());
-        // 本体の `{` の前のコメント
+        // Comments before the `{` of the body
         let empty = body.is_some_and(|b| {
             self.tree.children(b).next().is_none() && !self.has_pending(self.hi(b) - 1)
         });
@@ -578,7 +580,7 @@ impl Fmt<'_> {
             _ => w_own,
         };
         let full = if items.is_empty() && one.is_some() && r != NIL {
-            // 引数がなければ、戻り値の型を次の行に置く
+            // Without parameters, put the return type on the next line
             let (br, d) = (HARD, self.ir.seq(&[r]));
             let c = self.ir.tok(close);
             if self.style(Edition::E2024) {
@@ -639,7 +641,7 @@ impl Fmt<'_> {
         self.ir.seq(&[mark, head, sep, pre, LBRACE, bd])
     }
 
-    /// `trait` `impl` `mod` `extern`: 見出しと item の並び。
+    /// `trait`, `impl`, `mod` and `extern`: a header and items.
     fn container(&mut self, id: Id, lo: u32) -> D {
         let Some(list) = self.child(id, N::ItemList) else {
             // `mod a;`
@@ -716,7 +718,7 @@ impl Fmt<'_> {
         let Some(at) = at else {
             return self.head(id, lo, end);
         };
-        // 型引数、トレイト、`for 型` を、続けて置けるところまで同じ行に置く
+        // Keep the generics, the trait and `for Type` on the same line as far as they fit
         let t = self.range(id, at, end);
         let t = self.or_next(t);
         let g = self.child(id, N::GenericParams).map_or(at, |g| self.hi(g));
@@ -729,7 +731,7 @@ impl Fmt<'_> {
         let r = self.or_next(r);
         self.ir.seq(&[h, r, t])
     }
-    /// 1 行で続けて置けなければ、次の行に置く。
+    /// On the next line if it does not fit on this one.
     fn or_next(&mut self, d: D) -> D {
         let one = self.ir.seq(&[SPACE, d]);
         let v = self.ir.seq(&[HARD, d]);
@@ -781,7 +783,7 @@ impl Fmt<'_> {
         let b = self.fields(f);
         self.ir.seq(&[head, own, sep, pre, LBRACE, b])
     }
-    /// 名前つきフィールド。`{` の後ろから。
+    /// Named fields, from after the `{`.
     fn fields(&mut self, id: Id) -> D {
         let items = self.kids(id);
         let m = self.ir.mark();
@@ -866,7 +868,7 @@ impl Fmt<'_> {
         let sep = if w.is_some() { HARD } else { SPACE };
         let items = self.kids(vs);
         let close = self.hi(vs) - 1;
-        // 複数行のものとそうでないものが混ざるなら、構造体の形はすべて縦にする
+        // If some variants span lines and others do not, break all the struct-like ones
         let tall: Vec<bool> = items.iter().map(|&v| self.is_tall_variant(v)).collect();
         let mixed = tall.iter().any(|&x| x) && !tall.iter().all(|&x| x);
         let m = self.ir.mark();
@@ -890,7 +892,7 @@ impl Fmt<'_> {
         };
         self.ir.seq(&[h, g, own, sep, pre, LBRACE, b])
     }
-    /// 1 行にならないバリアントか。
+    /// Does this variant not fit on one line?
     fn is_tall_variant(&self, id: Id) -> bool {
         let lo = self.lo(id);
         if self.has_attr(id)
@@ -905,7 +907,7 @@ impl Fmt<'_> {
         if self.tree.children(f).any(|x| self.has_attr(x)) {
             return self.k(f) == N::Fields;
         }
-        // 1 行にした幅の見積もり
+        // Estimate of the width on one line
         let mut w = 0;
         for i in self.lo(f) + 1..self.hi(f) - 1 {
             if i > self.lo(f) + 1 && self.gap(i - 1, i) {
@@ -1042,13 +1044,13 @@ impl Fmt<'_> {
     fn type_alias(&mut self, id: Id, lo: u32) -> D {
         let k = self.parts(id);
         let end = self.hi(id) - 1;
-        // `=` の位置
+        // Position of the `=`
         let eq = self.tree.elements(id).find_map(|e| match e {
             El::Tok(i) if self.tk(i) == T::Eq => Some(i),
             _ => None,
         });
         if let Some(w) = self.child(id, N::Where) {
-            // 節は `=` の前にも、型の後ろにもある
+            // A clause can come before the `=` or after the type
             let before = eq.is_some_and(|e| self.lo(w) < e);
             let head = self.range(id, lo, self.lo(w));
             let wc = self.where_comments(id);
@@ -1082,7 +1084,7 @@ impl Fmt<'_> {
         let semi = self.tok(self.hi(id) - 1);
         self.ir.seq(&[h, SPACE, d, semi])
     }
-    /// コメントのある一覧。コメントは要素と一緒に動く。
+    /// A list with comments, which move with the items.
     fn commented_uses(&mut self, open: D, items: &[Id], order: &[usize], close: u32) -> D {
         let mut docs = Vec::with_capacity(items.len());
         for (n, &x) in items.iter().enumerate() {
@@ -1105,7 +1107,7 @@ impl Fmt<'_> {
             for i in self.hi(x)..=next {
                 for c in self.pending(i) {
                     let own = self.t.comments[c].flags & NL != 0;
-                    // 次の要素と同じ行のブロックコメントは、次の要素のもの
+                    // A block comment on the line of the next item belongs to that item
                     if i == next && (own || next != close && self.own_sep(i) == SPACE) {
                         break;
                     }
@@ -1153,7 +1155,7 @@ impl Fmt<'_> {
             return self.ir.seq(&[o, RBRACE]);
         }
         if self.is_sole(g, &items) {
-            // `{a}` は `a` にする
+            // `{a}` becomes `a`
             self.reordered.push((n.lo, n.hi));
             let d = self.use_tree(items[0]);
             return self.ir.seq(&[head, d]);
@@ -1171,7 +1173,7 @@ impl Fmt<'_> {
             .any(|&x| matches!(self.use_key(x).last(), Some(order::Seg::List(_))));
         let one = self.ir.row(o, &docs, RBRACE);
         if nested {
-            // 波括弧を持つものと `::` を含むものは、行を分ける
+            // Items with braces or `::` go on separate lines
             let m = self.ir.mark();
             let mut i = 0;
             let long = |f: &Self, x: Id| (f.lo(x)..f.hi(x)).any(|i| f.tk(i) == T::Colon);
@@ -1200,7 +1202,7 @@ impl Fmt<'_> {
         let f = self.ir.fill(&docs, false);
         let b = self.ir.seq(&[HARD, f, COMMA]);
         let v = self.block_of(o, b, RBRACE);
-        // rustfmt は `;` を二重に数える
+        // rustfmt counts the `;` twice
         let flat = self.ir.flat(one) + 2;
         self.ir.choice_of(one, v, flat)
     }

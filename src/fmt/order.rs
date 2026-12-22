@@ -1,4 +1,4 @@
-//! `use` `mod` `extern crate` の並べ替え。
+//! Sorting of `use`, `mod` and `extern crate`.
 
 use super::*;
 use crate::config::GroupImports;
@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 
 pub(super) enum Seg<'a> {
-    /// `self` `super` `crate`。先のものほど前に来る。
+    /// `self`, `super` and `crate`, in this order.
     Key(u8, Option<&'a str>),
     Ident(Cow<'a, str>, Option<&'a str>),
     Glob,
@@ -40,7 +40,7 @@ fn chunk(s: &str) -> Option<(Chunk<'_>, &str)> {
     ))
 }
 
-/// style guide の version sort。
+/// The version sort of the style guide.
 fn version_cmp(mut a: &str, mut b: &str) -> Ordering {
     use Chunk::*;
     let mut zeros = Ordering::Equal;
@@ -77,7 +77,7 @@ fn bare(s: &str) -> &str {
     s.trim_start_matches("r#")
 }
 
-/// `new`: 2024 以降の順序。
+/// `new`: the order since 2024.
 fn seg_cmp(a: &Seg, b: &Seg, new: bool, alias: bool) -> Ordering {
     use Seg::*;
     let name = |a: &str, b: &str| {
@@ -97,7 +97,7 @@ fn seg_cmp(a: &Seg, b: &Seg, new: bool, alias: bool) -> Ordering {
         (Key(..), _) => Ordering::Less,
         (_, Key(..)) => Ordering::Greater,
         (Ident(a, x), Ident(b, y)) => {
-            // 2021 までは snake_case < CamelCase < UPPER_SNAKE_CASE
+            // Until 2021, snake_case < CamelCase < UPPER_SNAKE_CASE
             let class = |s: &str| {
                 let upper = s
                     .chars()
@@ -130,7 +130,7 @@ fn seg_cmp(a: &Seg, b: &Seg, new: bool, alias: bool) -> Ordering {
 fn path_cmp(a: &[Seg], b: &[Seg], new: bool) -> Ordering {
     for (a, b) in a.iter().zip(b) {
         let o = seg_cmp(a, b, new, true);
-        // 別名だけが違うなら、短い方を先にする
+        // If only the aliases differ, the shorter path goes first
         if o != Ordering::Equal && seg_cmp(a, b, new, false) != Ordering::Equal {
             return o;
         }
@@ -139,7 +139,7 @@ fn path_cmp(a: &[Seg], b: &[Seg], new: bool) -> Ordering {
 }
 
 impl<'a> Fmt<'a> {
-    /// `use` の木を比べるための形。`{a}` はほどき、一覧の中は並べ終えたもの。
+    /// What to compare for a `use` tree. `{a}` is unwrapped, and lists are sorted already.
     pub(super) fn use_key(&self, id: Id) -> Vec<Seg<'a>> {
         let mut v = Vec::new();
         let (mut i, hi) = (self.lo(id), self.hi(id));
@@ -182,12 +182,12 @@ impl<'a> Fmt<'a> {
                 v.push(Seg::List(l));
             }
         } else if v.len() > 1 && matches!(v[v.len() - 1], Seg::Key(0, None)) {
-            // `a::self` は `a` と同じ
+            // `a::self` is the same as `a`
             v.pop();
         }
         v
     }
-    /// 波括弧を外してよい、要素が 1 つだけの一覧か。
+    /// Is this a list of one item whose braces can go?
     pub(super) fn is_sole(&self, group: Id, items: &[Id]) -> bool {
         items.len() == 1
             && self.tk(self.lo(items[0])) != T::SelfLower
@@ -202,7 +202,7 @@ impl<'a> Fmt<'a> {
         v
     }
 
-    /// 並べ替えてよい宣言の種類。
+    /// The kind of a declaration that may be sorted.
     fn sortable(&self, id: Id) -> Option<N> {
         let k = self.k(id);
         let ok = matches!(k, N::Use | N::ExternCrate)
@@ -212,14 +212,16 @@ impl<'a> Fmt<'a> {
         };
         (ok && !self.is_skipped(id) && !self.tree.children(id).any(attr)).then_some(k)
     }
-    /// `items[i]` から続く、まとめて並べ替える宣言の数と、その順序。並んでいれば None。
+    /// The new order of the declarations from `items[i]` on that are sorted together, or None if
+    /// they are in order.
     pub(super) fn sort_run(&self, items: &[Id]) -> Option<Vec<usize>> {
         let k = self.sortable(items[0])?;
         let mut n = 1;
         while n < items.len() && self.sortable(items[n]) == Some(k) {
             let lo = self.lo(items[n]);
-            // 前の行の続き、または直前の行にあるもの。間に入ってよいのは doc コメントだけだが、
-            // `use` を分類するときは、直前のコメントを一緒に動かす。
+            // On the line of the previous one or the next line. Only doc comments may be in
+            // between, but
+            // when `use` items are grouped, the comments right before them move along.
             let regroup = k == N::Use && self.cfg.group_imports != GroupImports::Preserve;
             let close = self.t.flags[lo as usize] & BLANK == 0
                 && self.t.comments_before(lo).all(|c| {
@@ -243,7 +245,7 @@ impl<'a> Fmt<'a> {
                 .collect();
             self.sort_uses(&trees)
         } else {
-            // 名前は最後のトークン。`extern crate a as b` は a, b の順に比べる。
+            // The name is the last token. `extern crate a as b` compares a, then b.
             let key = |x: Id| {
                 let at = self.hi(x) - 2;
                 let named = self.tk(at - 1) == T::As;

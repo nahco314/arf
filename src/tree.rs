@@ -1,44 +1,45 @@
-//! 平坦な構文木。ノードは行きがけ順に並び、子は「自分の次」から `size` で飛びながら読む。
+//! The flat syntax tree. Nodes are in preorder; children are read by jumping `size` ahead, starting
+//! right after the parent.
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[repr(u8)]
 #[rustfmt::skip]
 pub enum N {
     Tombstone, File,
-    // 共通
+    // Shared
     Attr, InnerAttr, Vis, Name, TokenTree, MacroCall,
     // item
     Fn, Struct, Union, Enum, Trait, TraitAlias, Impl, Mod, Use, ExternCrate, ExternBlock,
     Const, Static, TypeAlias, MacroRules, MacroArm, MacroDef,
     GenericParams, GenericParam, Where, WherePred, Params, Param, SelfParam, Ret,
     Fields, Field, TupleFields, TupleField, Variants, Variant, ItemList, UseTree, UseGroup,
-    // 型
+    // Types
     PathType, RefType, PtrType, TupleType, ParenType, ArrayType, SliceType, FnPtrType,
     NeverType, InferType, ImplType, DynType, BareBounds, Bounds, Bound, ForBinder, PatType,
-    // パス
+    // Paths
     Path, Segment, GenericArgs, AssocArg, ParenArgs, QSelf,
-    // パターン
+    // Patterns
     IdentPat, WildPat, RestPat, RefPat, TuplePat, ParenPat, SlicePat, PathPat, TupleStructPat,
     StructPat, PatField, RangePat, LitPat, OrPat, BoxPat, ConstPat,
-    // 式
+    // Expressions
     Lit, PathExpr, Unary, RefExpr, Binary, Assign, Range, Cast, Call, Args, MethodCall,
     FieldExpr, Index, Try, Await, Paren, Tuple, Array, Repeat, StructLit, StructFields,
     StructField, StructBase, Block, BlockExpr, If, LetCond, While, Loop, For, Match, Arms, Arm, Guard,
     Closure, ClosureParams, Return, Break, Continue, Yield, Become, Yeet, Underscore, Label,
-    // 文
+    // Statements
     Let, LetElse, ExprStmt, Empty,
-    // マクロの引数として解釈できたもの
+    // Macro arguments that could be parsed
     MacroArgs, MacroRepeat, MacroKeyword,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Node {
     pub kind: N,
-    /// 最初のトークン。
+    /// The first token.
     pub lo: u32,
-    /// 最後のトークンの次。
+    /// One past the last token.
     pub hi: u32,
-    /// 自分を含む部分木のノード数。
+    /// Number of nodes in the subtree, including this one.
     pub size: u32,
 }
 
@@ -49,7 +50,7 @@ pub struct Tree {
 
 pub type Id = u32;
 
-/// 子を並べたもの。トークンはノードに属さないものだけが現れる。
+/// The children in order. Only tokens that belong to no child node appear.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum El {
     Tok(u32),

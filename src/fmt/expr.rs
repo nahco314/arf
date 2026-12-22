@@ -1,8 +1,8 @@
-//! 式。
+//! Expressions.
 
 use super::*;
 
-/// 書式文字列を持つマクロと、書式文字列の手前の引数の数。
+/// For macros with a format string, the number of arguments before it.
 fn format_macro(name: &str) -> Option<usize> {
     Some(match name {
         "eprint" | "eprintln" | "format" | "format_args" | "print" | "println" | "panic"
@@ -13,21 +13,21 @@ fn format_macro(name: &str) -> Option<usize> {
     })
 }
 
-/// 一覧を開く形を決めるための情報。
+/// What decides how to open a list.
 struct ArgList<'x> {
     open: D,
     close: D,
     items: &'x [Id],
     docs: Few<D>,
-    /// 1 行の幅の上限を課すか。
+    /// Is there a limit on the width of one line?
     capped: bool,
-    /// 呼ばれる側の幅。
+    /// Width of the callee.
     callee: u32,
-    /// 末尾カンマ。None なら縦のときだけ付ける。
+    /// Trailing comma. None means only with one item per line.
     comma: Option<bool>,
     macro_name: Option<&'x str>,
     single_tuple: bool,
-    /// マクロの引数か。
+    /// Are these the arguments of a macro?
     mac: bool,
 }
 
@@ -35,10 +35,10 @@ struct ArgList<'x> {
 struct Seg {
     doc: D,
     name: D,
-    /// 引数の一覧。
+    /// The argument list.
     args: Option<D>,
     question: u32,
-    /// `.` の前のコメント。
+    /// The comments before the `.`.
     before: D,
 }
 
@@ -46,7 +46,7 @@ impl Fmt<'_> {
     pub(super) fn expr(&mut self, id: Id) -> D {
         self.expr_in(id, false)
     }
-    /// `stmt`: 文として置かれ、値が使われない。1 行の `if` にしない。
+    /// `stmt`: a statement whose value is unused, so an `if` does not go on one line.
     pub(super) fn expr_in(&mut self, id: Id, stmt: bool) -> D {
         if self.memo[id as usize] != 0 {
             return self.memo[id as usize];
@@ -90,7 +90,7 @@ impl Fmt<'_> {
                 if flat >= INF || !self.ir.a(i).can_break {
                     return self.ir.seq(&[v, one]);
                 }
-                // 添字を割るより、`[` から次の行に置く
+                // Rather than breaking the index, move on to the next line from `[`
                 let next = self.ir.seq(&[HARD, one]);
                 let next = self.ir.indent(next);
                 let i = self.ir.choice(one, Rule::Below { one, next }, one, flat);
@@ -164,7 +164,7 @@ impl Fmt<'_> {
             Range => self.range_expr(id),
             MacroCall => self.macro_call(id),
             ExprStmt if self.has_attr(id) => {
-                // 属性つきの式
+                // An expression with attributes
                 self.with_attrs(id, |f, id, _| {
                     let x = f.parts(id)[0];
                     f.expr(x)
@@ -173,7 +173,7 @@ impl Fmt<'_> {
             _ => self.generic(id),
         }
     }
-    /// `let 型 =` の左辺。`=` まで。
+    /// The left side of `let pattern =`, including the `=`.
     fn range_lhs(&mut self, id: Id, pat: Id) -> D {
         let p = self.pat(pat);
         let kw = self.toks(self.lo(id), self.lo(pat));
@@ -181,7 +181,7 @@ impl Fmt<'_> {
         self.ir.seq(&[kw, SPACE, p, SPACE, eq])
     }
 
-    // ---- 分類 ----
+    // ---- Classification ----
     pub(super) fn inner(&self, id: Id) -> Id {
         self.tree.children(id).next().unwrap()
     }
@@ -197,13 +197,13 @@ impl Fmt<'_> {
         self.k(id) == N::Match && self.tk(self.lo(id)) != T::Match
     }
     pub(super) fn is_chain(&self, mut id: Id) -> bool {
-        // `10. .f()` の空白は落とせない
+        // The space in `10. .f()` must stay
         if self.tk(self.lo(id)) == T::Float && self.text(self.lo(id)).ends_with('.') {
             return false;
         }
         loop {
             match self.k(id) {
-                // `1.. .f()` も同じ
+                // The same for `1.. .f()`
                 N::MethodCall | N::FieldExpr | N::Await => {
                     return self.tk(self.hi(self.inner(id)) - 1) != T::Dot;
                 }
@@ -213,7 +213,7 @@ impl Fmt<'_> {
             }
         }
     }
-    /// 詰め込んでよい単純な要素。
+    /// Simple items that may be packed onto lines.
     fn is_simple(&self, id: Id) -> bool {
         match self.k(id) {
             N::Lit => true,
@@ -239,7 +239,7 @@ impl Fmt<'_> {
             _ => false,
         }
     }
-    /// 1 行にまとめた幅の上限を課さない、括弧で始まる 1 引数。
+    /// A single argument that starts with brackets and is exempt from the width limit of one line.
     fn is_nested_call(&self, id: Id) -> bool {
         let s = self.strip(id);
         match self.k(s) {
@@ -249,7 +249,7 @@ impl Fmt<'_> {
         }
     }
 
-    /// 引数を式として読めないか、引数のないマクロ。
+    /// A macro without arguments, or whose arguments cannot be read as expressions.
     fn is_opaque_macro(&self, id: Id) -> bool {
         self.k(id) == N::MacroCall && {
             let a = self.kids(id)[1];
@@ -257,8 +257,8 @@ impl Fmt<'_> {
         }
     }
 
-    // ---- 一覧 ----
-    /// 要素を組み、コメントがあれば縦、なければ `arglist` で決める。
+    // ---- Lists ----
+    /// With comments, one item per line. Otherwise `arglist` decides.
     fn list_expr(
         &mut self,
         id: Id,
@@ -342,10 +342,10 @@ impl Fmt<'_> {
             .fold(0u32, |s, &f| s.saturating_add(f))
             .min(INF)
             + 2 * (n as u32 - 1);
-        // マクロに渡した item は、行を分けるだけで `,` は足さない
+        // Items passed to a macro go on separate lines, without adding `,`
         let whole = mac && items.iter().any(|&x| is_item(self.k(x)));
         let trailing = comma.unwrap_or(!whole);
-        // 1 行のときの末尾カンマ
+        // The trailing comma on one line
         let keep = comma == Some(true) && (single_tuple || self.in_macro);
         let one_close = if keep {
             self.ir.seq(&[COMMA, close])
@@ -358,7 +358,7 @@ impl Fmt<'_> {
             return vert;
         }
 
-        // 書式文字列を 1 行に置く形
+        // The shape that keeps the format string on its own line
         let mut special = None;
         if let Some(k) = macro_name
             .filter(|&n| n != "trace" || self.style(Edition::E2024))
@@ -407,10 +407,10 @@ impl Fmt<'_> {
         if n == 1 && !combine && self.is_chain(self.strip(last)) && hc.is_none() {
             over = false;
         }
-        // 2021 までは、マクロの 1 引数のチェーンも括弧に続けて開く
+        // Until 2021, a chain as the only argument of a macro also opens right after the bracket
         let hc =
             if mac && !self.style(Edition::E2024) && n == 1 && self.is_chain(self.strip(last)) {
-                // `.await` で終わるものと、2 行で済むものは次の行から
+                // Except on the next line if it ends with `.await` or takes two lines
                 let x = self.strip(last);
                 over = self.k(x) == N::MethodCall && self.ir.a(ld).lines != 2;
                 None
@@ -430,7 +430,7 @@ impl Fmt<'_> {
             let mut target = hc.map_or(ld, |h| h.doc);
             let before = flats[..n - 1].iter().fold(0, |s, f| s + f + 2);
             let mut head = self.ir.a(target).head;
-            // `|x| match … {` が長ければ、`|x| {` で折る
+            // If `|x| match … {` is too long, break after `|x| {`
             if before + head > self.cfg.cap(60)
                 && let Some(&(_, blk)) = self.closures.last().filter(|c| c.0 == ld)
             {
@@ -508,11 +508,11 @@ impl Fmt<'_> {
         self.list_expr(id, self.lo(id), &items, callee, None, false)
     }
 
-    // ---- チェーン ----
+    // ---- Chains ----
     fn chain(&mut self, id: Id) -> D {
         let mut segs: Few<Seg> = Few::default();
         let mut x = id;
-        // 外側から順にほどく。`?` の連なりは手前の要素に付ける。
+        // Unwrap from the outside. A run of `?` belongs to the segment before it.
         let mut nodes: Few<(Id, u32, u32)> = Few::default();
         loop {
             let top = x;
@@ -600,7 +600,7 @@ impl Fmt<'_> {
 
         let m = segs.len();
         let docs: Few<D> = segs.iter().map(|s| s.doc).collect();
-        // 根から i 個目の手前までの幅
+        // Width from the root up to segment i
         let mut pre = Few::default();
         pre.push(self.ir.flat(root));
         for s in segs.iter() {
@@ -614,7 +614,7 @@ impl Fmt<'_> {
             self.ir.push(s.doc);
         }
         let one = self.ir.cat(mk);
-        // rustfmt は末尾の `?` を二重に数える
+        // rustfmt counts a trailing `?` twice
         let total = pre[m];
         let q = segs[m - 1].question;
         let flat = if forced || total >= INF || (m > 1 && total + q > self.cfg.cap(60)) {
@@ -644,7 +644,8 @@ impl Fmt<'_> {
                 }
                 let f = self.ir.force(last);
                 self.ir.push(f);
-                // 最後の引数を開いても先頭行に入らないときの、引数を縦に置いた形
+                // One argument per line, for when the first line does not fit even with the last
+                // argument opened
                 let mut wide = 0;
                 let args = self
                     .child(nodes[0].0, N::Args)
@@ -654,7 +655,7 @@ impl Fmt<'_> {
                     wide = wide.max(self.ir.flat(x));
                 }
                 let lines = self.ir.a(ad).lines;
-                // 開いたときの行数
+                // Number of lines when opened
                 let hugged = match args[..] {
                     [x] => self
                         .child(self.strip(x), N::Args)
@@ -685,7 +686,7 @@ impl Fmt<'_> {
             self.k(self.strip(root_id)),
             Call | MacroCall | Array | StructLit | If | Match | BlockExpr | Loop | For | While
         );
-        // 根が短ければ、同じ行に寄せる
+        // Keep segments on the line of a short root
         let mut made: Few<(usize, D)> = Few::default();
         let mut vert = [NIL; 9];
         let mut all = 0u16;
@@ -774,8 +775,8 @@ impl Fmt<'_> {
         self.ir.seq(&[r, b])
     }
 
-    // ---- 二項演算 ----
-    /// 演算子。連なる記号の間に空白を入れない。
+    // ---- Binary operators ----
+    /// The operator. No space between adjacent punctuation.
     fn op(&mut self, lo: u32, hi: u32) -> D {
         let m = self.ir.mark();
         for i in lo..hi {
@@ -790,7 +791,7 @@ impl Fmt<'_> {
         let k = self.kids(id);
         let is_let = self.has_let(id);
         let ops: Vec<T> = self.op_kinds(k[0], k[1]).to_vec();
-        // 同じ演算子の左に連なるものを平らにする
+        // Flatten a left-nested run of the same operator
         let mut xs = vec![k[1]];
         let mut x = k[0];
         while self.k(x) == N::Binary {
@@ -805,7 +806,7 @@ impl Fmt<'_> {
         xs.reverse();
         let mut force = false;
         if is_let {
-            // let を含む条件の連なりは、短いもの以外は縦
+            // Conditions with `let` go one per line unless they are short
             let ok = xs.len() == 2
                 && self.k(xs[1]) == N::LetCond
                 && matches!(self.k(self.strip(xs[0])), N::PathExpr | N::Lit)
@@ -831,7 +832,7 @@ impl Fmt<'_> {
             docs.push(d);
         }
         if !force && docs[..xs.len() - 1].iter().all(|&d| self.ir.flat(d) < INF) {
-            // 最後がブロックなら、演算子に続けて開く
+            // If the last operand is a block, open it after the operator
             if self.plain_block(xs[xs.len() - 1]).is_some() {
                 let m = self.ir.mark();
                 for i in 0..docs.len() - 1 {
@@ -896,9 +897,9 @@ impl Fmt<'_> {
         self.ir.choice_of(one, vert, flat)
     }
 
-    // ---- 右辺 ----
+    // ---- Right-hand sides ----
     pub(super) fn assign(&mut self, lhs: D, rhs: Id) -> D {
-        // 右辺の前に独立したコメントがあれば、次の行から始める。
+        // If comments on their own lines come before it, start on the next line.
         let lo = self.lo(rhs);
         if self.has_own(lo) {
             let c = self.own(lo);
@@ -940,7 +941,7 @@ impl Fmt<'_> {
         self.generic(id)
     }
 
-    // ---- 構造体 ----
+    // ---- Structs ----
     fn struct_lit(&mut self, id: Id) -> D {
         let k = self.kids(id);
         let path = self.path(k[0]);
@@ -1015,8 +1016,8 @@ impl Fmt<'_> {
         )
     }
 
-    // ---- クロージャとブロック ----
-    /// 中身が式 1 つだけの、ただのブロックならその式。
+    // ---- Closures and blocks ----
+    /// The expression of a plain block that contains nothing else.
     pub(super) fn simple_block(&self, block: Id) -> Option<Id> {
         let mut it = self.tree.children(block);
         let s = it.next()?;
@@ -1035,7 +1036,7 @@ impl Fmt<'_> {
         }
         Some(e)
     }
-    /// 修飾もラベルもないブロック式の中身。
+    /// The contents of a block expression without qualifiers or a label.
     pub(super) fn plain_block(&self, e: Id) -> Option<Id> {
         if self.k(e) != N::BlockExpr {
             return None;
@@ -1094,7 +1095,7 @@ impl Fmt<'_> {
         let line = self.has_own(self.lo(e));
         let lead = self.block_lead(e);
         let d = self.expr(e);
-        // 2021 までは、ブロックの中の `if` は文と同じく 1 行にしない
+        // Until 2021, an `if` in the block does not go on one line, as in statements
         let bd = if self.k(e) == N::If && !self.style(Edition::E2024) {
             self.ir.broken(d)
         } else {
@@ -1125,7 +1126,7 @@ impl Fmt<'_> {
         }
         self.ir.either(one, blk)
     }
-    /// 補ったブロックの先頭に置くコメント。
+    /// The comments at the start of an added block.
     fn block_lead(&mut self, e: Id) -> D {
         let lo = self.lo(e);
         if !self.has_own(lo) {
@@ -1159,7 +1160,7 @@ impl Fmt<'_> {
             return one;
         }
         let one = self.ir.flatten(one);
-        // ` {` が続く
+        // ` {` follows
         self.ir.choice(
             one,
             Rule::Fits {
@@ -1171,7 +1172,7 @@ impl Fmt<'_> {
             flat,
         )
     }
-    /// `{ 文… }`
+    /// `{ statements… }`
     pub(super) fn block(&mut self, id: Id) -> D {
         if self.is_skipped(id) {
             return self.raw(self.lo(id), self.hi(id), false);
@@ -1179,7 +1180,7 @@ impl Fmt<'_> {
         let b = self.block_body(id);
         self.ir.seq(&[LBRACE, b])
     }
-    /// `{` の後ろ。`}` まで。
+    /// From after `{` through `}`.
     pub(super) fn block_body(&mut self, id: Id) -> D {
         let n = self.tree.get(id);
         let old = self.in_macro;
@@ -1205,7 +1206,7 @@ impl Fmt<'_> {
             self.ir.push(SPACE);
         }
         if self.k(b) != N::Block {
-            // ラベルつきのループなど
+            // A labeled loop and the like
             let x = self.expr(b);
             self.ir.push(x);
             return self.ir.cat(m);
@@ -1225,7 +1226,7 @@ impl Fmt<'_> {
             && self.has_pending(close)
             && !self.list_comments(&[], close)
         {
-            // `{ /* 何もしない */ }`
+            // `{ /* nothing */ }`
             let c = self.tok(close);
             return self.ir.seq(&[head, LBRACE, c]);
         }
@@ -1237,8 +1238,8 @@ impl Fmt<'_> {
         self.ir.either(one, v)
     }
 
-    // ---- 制御構文 ----
-    /// `見出し {` の形。
+    // ---- Control flow ----
+    /// `header {`.
     fn header(&mut self, m: usize, cond: D, block: Id) -> u32 {
         let (mark, id) = self.ir.new_mark();
         debug_assert!(self.ir.mark() >= m);
@@ -1251,7 +1252,7 @@ impl Fmt<'_> {
         id
     }
     fn if_expr(&mut self, id: Id, stmt: bool) -> D {
-        // else if の連なりを平らにたどる
+        // Walk the `else if` sequence without recursion
         let m = self.ir.mark();
         let mut x = id;
         let mut one = None;
@@ -1383,7 +1384,7 @@ impl Fmt<'_> {
         }
         d
     }
-    /// `{` の後ろから `}` まで。
+    /// From after `{` through `}`.
     fn arms(&mut self, id: Id) -> D {
         let close = self.hi(id) - 1;
         let items = self.kids(id);
@@ -1439,7 +1440,7 @@ impl Fmt<'_> {
             let g = self
                 .ir
                 .choice(one, Rule::Guard { one, two, start }, two, INF);
-            // パターンの後ろには ` => {` が要る
+            // The pattern is followed by ` => {`
             self.ir.set_head(g, 5);
             lhs = self.ir.seq(&[before, lhs, md, g]);
         }
@@ -1480,7 +1481,7 @@ impl Fmt<'_> {
             };
             return self.ir.seq(&[lhs, SPACE, pre, br, body]);
         }
-        // 腕の本体の前のコメントは、ブロックの中に入れる
+        // Comments before the body of an arm go into the block
         let line = self.has_own(self.lo(e));
         let lead = self.block_lead(e);
         let d = self.expr_in(e, self.k(e) == N::If);
@@ -1520,7 +1521,7 @@ impl Fmt<'_> {
         self.ir.set_head(body, 2);
         self.ir.seq(&[lhs, body])
     }
-    /// 腕の `=>` の後で、そのまま開いてよい式か。
+    /// May this expression open right after the `=>` of an arm?
     fn can_extend(&self, id: Id) -> bool {
         use N::*;
         let s = self.strip(id);
@@ -1532,7 +1533,7 @@ impl Fmt<'_> {
         }
     }
 
-    // ---- マクロ ----
+    // ---- Macros ----
     pub(super) fn macro_call(&mut self, id: Id) -> D {
         let k = self.kids(id);
         let args = k[1];
@@ -1551,7 +1552,7 @@ impl Fmt<'_> {
                 let d = self.toks(at, end);
                 return self.ir.seq(&[head, d]);
             }
-            // 最後の行が閉じ括弧だけなら、字下げをそろえる
+            // If the last line has only closing brackets, adjust the indentation
             let text = &self.src
                 [self.t.start[at as usize] as usize..self.t.end[end as usize - 1] as usize];
             let blockish = text

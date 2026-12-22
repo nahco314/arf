@@ -1,9 +1,10 @@
-//! `macro_rules!` の定義。腕の左辺は原文のまま、本体だけを整形する。
+//! Definitions with `macro_rules!`. The left side of an arm stays as it is; only the body is
+//! formatted.
 
 use super::*;
 
 impl Fmt<'_> {
-    /// 本体を解釈できない腕が 1 つでもあれば `None`。そのときは全体を原文のまま残す。
+    /// `None` if the body of any arm cannot be parsed. Then the whole macro stays as it is.
     pub(super) fn macro_rules(&mut self, id: Id, lo: u32) -> Option<D> {
         let arms = self.kids(id);
         let close = self.hi(id) - 1;
@@ -15,7 +16,7 @@ impl Fmt<'_> {
         {
             return None;
         }
-        // 名前の後ろの `{` まで
+        // Up to the `{` after the name
         let open = self.lo(first) - 1;
         let bang = self.toks(lo, lo + 2);
         let name = self.toks(lo + 2, open);
@@ -43,7 +44,7 @@ impl Fmt<'_> {
         let arrow = self.toks(self.hi(m), self.hi(m) + 2);
         let pre = self.pre(self.lo(body), true);
         let head = self.ir.seq(&[left, SPACE, arrow, SPACE, pre, LBRACE]);
-        // `{{ … }}` は中のブロックを字下げしない
+        // The inner block of `{{ … }}` is not indented
         if let [s] = self.kids(body)[..]
             && self.k(s) == N::ExprStmt
             && self.hi(s) == self.hi(body) - 1
@@ -55,7 +56,7 @@ impl Fmt<'_> {
             let b = self.block(b);
             return self.ir.seq(&[head, b, RBRACE]);
         }
-        // 展開先が式かもしれないので、最後の `return` に `;` を足さない
+        // It may expand to an expression, so add no `;` to a final `return`
         let close = self.hi(body) - 1;
         let old = std::mem::replace(&mut self.arm_end, close);
         let b = self.block_body(body);

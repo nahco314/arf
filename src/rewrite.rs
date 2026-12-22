@@ -1,7 +1,9 @@
-//! 整形の前に原文を書き換える設定。
+//! Options that rewrite the source before it is formatted.
 //!
-//! 本体は「入力のトークンを 1 度ずつ出す」ことを照合するので、トークンを増減する設定は
-//! ここで先に済ませる。書き換えた原文は読み直し、意味が同じことを確かめてから渡す。
+//! The formatter proper checks that every input token is printed exactly once, so options that add
+//! or
+//! remove tokens are applied here first. The new source is read again and compared before it is
+//! used.
 
 use crate::config::{Config, Edition, Granularity, GroupImports};
 use crate::fmt::is_skipped;
@@ -16,7 +18,7 @@ pub fn wanted(cfg: &Config) -> bool {
         || cfg.format_code_in_doc_comments
 }
 
-/// 書き換えた原文。変わらなければ `None`。
+/// The rewritten source, or `None` if nothing changed.
 pub fn rewrite(src: &str, t: &Tokens, tree: &Tree, cfg: &Config) -> Result<Option<String>, Error> {
     let old = Source::new(src, t, tree);
     let mut edits = Vec::new();
@@ -65,17 +67,17 @@ struct Source<'a> {
     src: &'a str,
     t: &'a Tokens,
     tree: &'a Tree,
-    /// 書き換えてよいノード。マクロと `rustfmt::skip` の中は含まない。
+    /// Nodes that may be rewritten. Leaves out macros and anything under `rustfmt::skip`.
     nodes: Vec<Id>,
-    /// 書き換えないトークンの範囲。昇順で、重ならない。
+    /// Token ranges to leave alone, ascending and disjoint.
     fixed: Vec<Range<u32>>,
 }
 
-/// 続けて書かれた `use` の 1 つ。
+/// One of several `use` items in a row.
 struct Use {
-    /// 一緒に動くコメントを含む、原文での範囲。
+    /// Its range in the source, with the comments that move along.
     text: Range<usize>,
-    /// ほかの `use` とまとめない。
+    /// Do not merge it with others.
     fixed: bool,
     vis: String,
     paths: Vec<Vec<String>>,
@@ -89,7 +91,7 @@ impl<'a> Source<'a> {
             let n = tree.get(id);
             let skipped = is_skipped(src, t, tree, id);
             if skipped || matches!(n.kind, N::MacroCall | N::MacroRules | N::MacroDef) {
-                // マクロの前のコメントは、マクロの外にある
+                // Comments before a macro are outside of it
                 fixed.push(n.lo + !skipped as u32..n.hi);
                 id += n.size;
             } else {
@@ -111,13 +113,14 @@ impl<'a> Source<'a> {
     fn has_comment(&self, r: Range<u32>) -> bool {
         r.into_iter().any(|i| !self.t.comments_before(i).is_empty())
     }
-    /// `at` のある行の字下げ。
+    /// Indentation of the line at `at`.
     fn indent(&self, at: usize) -> &'a str {
         let line = &self.src[self.src[..at].rfind('\n').map_or(0, |i| i + 1)..at];
         &line[..line.len() - line.trim_start().len()]
     }
 
-    /// 比べるための中身: `use` で入る名前と、それ以外のトークンと、doc 以外のコメント。
+    /// What to compare: the names `use` brings in, the other tokens, and the comments that are not
+    /// doc comments.
     fn meaning(&self, cfg: &Config) -> (Vec<String>, Vec<&'a str>, Vec<&'a str>) {
         let mut names = Vec::new();
         let mut skip = vec![false; self.t.len()];
@@ -164,8 +167,8 @@ impl<'a> Source<'a> {
         (names, tokens.collect(), comments)
     }
 
-    // ---- 構造体の初期化 ----
-    /// `a: a` なら、値のトークン。
+    // ---- Struct initializers ----
+    /// For `a: a`, the token of the value.
     fn shorthand(&self, id: Id) -> Option<u32> {
         let v = self.tree.children(id).last()?;
         let (n, f) = (self.tree.get(v), self.tree.get(id));
@@ -203,7 +206,7 @@ impl<'a> Source<'a> {
         }
         self.finish(&mut run, cfg, edits);
     }
-    /// トークン `i` の前のコメントのうち、前の行に付いたものを除いた範囲。
+    /// The comments before token `i`, without those that belong to the previous line.
     fn own(&self, i: u32) -> Range<usize> {
         let r = self.t.comments_before(i);
         let tail = (r.clone())
@@ -211,7 +214,7 @@ impl<'a> Source<'a> {
             .count();
         r.start + tail..r.end
     }
-    /// トークン `i` から始まる `use` を、前の `use` と分けて扱うか。
+    /// Is the `use` starting at token `i` separate from the previous ones?
     fn splits(&self, i: u32, cfg: &Config) -> bool {
         let own = self.own(i);
         let c = &self.t.comments;
@@ -224,7 +227,7 @@ impl<'a> Source<'a> {
                     .into_iter()
                     .any(|c| self.t.comments[c].kind != CommentKind::OuterDoc);
         }
-        // 後ろに空行のあるコメントは、続く `use` 全体の見出し
+        // A comment with a blank line after it is a heading for all the `use` items that follow
         !own.is_empty()
             && (blank
                 || c[own.start + 1..own.end]
@@ -236,7 +239,7 @@ impl<'a> Source<'a> {
         let tree = self.tree.child(id, N::UseTree).unwrap();
         let mut own = self.own(n.lo);
         if first {
-            // 先頭のコメントは、ファイルや一覧の見出しかもしれないので動かさない
+            // The first comment stays, as it may be a heading for the file or the list
             while own.start < own.end && self.t.comments[own.start].kind != CommentKind::OuterDoc {
                 own.start += 1;
             }
@@ -268,7 +271,7 @@ impl<'a> Source<'a> {
             paths: paths.unwrap_or_default(),
         }
     }
-    /// `use` の木を、波括弧のないパスに開く。開けないものがあれば `None`。
+    /// Expands a `use` tree to paths without braces, or `None` if it cannot be expanded.
     fn paths(&self, tree: Id) -> Option<Vec<Vec<String>>> {
         let mut out = Vec::new();
         self.collect(tree, &mut Vec::new(), "", &mut out)
@@ -288,7 +291,7 @@ impl<'a> Source<'a> {
         let mut i = n.lo;
         if self.t.kind[i as usize] == T::Colon {
             global = "::";
-            // `a::{::b}` は読めるが、開くと意味のないパスになる
+            // `a::{::b}` parses, but expanding it gives a meaningless path
             if depth > 0 {
                 return false;
             }
@@ -319,7 +322,7 @@ impl<'a> Source<'a> {
         ok
     }
 
-    /// 続いた `use` を分類し、まとめて、書き戻す。
+    /// Groups and merges a run of `use` items and writes them back.
     fn finish(&self, run: &mut Vec<Use>, cfg: &Config, edits: &mut Vec<(Range<usize>, String)>) {
         let (Some(first), Some(last)) = (run.first(), run.last()) else {
             return;
@@ -350,7 +353,7 @@ impl<'a> Source<'a> {
         }
     }
 
-    // ---- doc コメントの中のコード ----
+    // ---- Code in doc comments ----
     fn docs(&self, cfg: &Config, edits: &mut Vec<(Range<usize>, String)>) {
         let c = &self.t.comments;
         let mut i = 0;
@@ -377,7 +380,7 @@ impl<'a> Source<'a> {
             }
         }
     }
-    /// 1 つながりの `///` か `//!`。
+    /// A run of `///` or `//!`.
     fn doc(&self, run: Range<usize>, cfg: &Config, edits: &mut Vec<(Range<usize>, String)>) {
         let comments = &self.t.comments[run];
         let range = |c: &lexer::Comment| c.start as usize..c.end as usize;
@@ -408,7 +411,7 @@ impl<'a> Source<'a> {
             }
             let body = &comments[start..i];
             i += 1;
-            // 閉じていないものは触らない
+            // Leave unclosed ones alone
             if i > comments.len() || body.is_empty() {
                 continue;
             }
@@ -418,7 +421,7 @@ impl<'a> Source<'a> {
             let code: Option<Vec<&str>> = (body.iter())
                 .map(|c| match line(c) {
                     l if l.trim().is_empty() => Some(""),
-                    // 文字列の行末の空白は残す
+                    // Keep trailing whitespace in strings
                     _ => self.src[range(c)][3..]
                         .trim_end_matches('\r')
                         .strip_prefix(space),
@@ -455,7 +458,7 @@ impl<'a> Source<'a> {
     }
 }
 
-/// `StdExternalCrate` の分類。0 標準、1 外部、2 自クレート。
+/// The groups of `StdExternalCrate`: 0 standard, 1 external, 2 this crate.
 fn group(path: &[String], cfg: &Config) -> usize {
     if cfg.group_imports != GroupImports::StdExternalCrate {
         return 0;
@@ -468,14 +471,14 @@ fn group(path: &[String], cfg: &Config) -> usize {
     }
 }
 
-/// 書き戻す `use`。
+/// A `use` to be written back.
 enum Item {
     Text(String),
-    /// 可視性と、共通の先頭と、残り。
+    /// Visibility, common prefix, and the rest.
     Tree(String, Vec<String>, Node),
 }
 
-/// 共通の先頭をまとめた木。
+/// A tree that joins common prefixes.
 #[derive(Default)]
 struct Node {
     ends: Vec<String>,
@@ -489,7 +492,7 @@ fn add(items: &mut Vec<Item>, vis: &str, mut path: Vec<String>, cfg: &Config) {
         Granularity::Module => (path.len() - 1).max(1),
         Granularity::Item | Granularity::Preserve => path.len(),
     };
-    // `use a;` は、ほかの `use a::b;` とまとめられない（`a::{self}` は型の名前しか入れない）
+    // `use a;` cannot be merged with `use a::b;`, as `a::{self}` only imports the type namespace
     let shared = match path.len() {
         1 if shared > 0 => 1,
         n if shared == n => n - 1,
@@ -505,7 +508,7 @@ fn add(items: &mut Vec<Item>, vis: &str, mut path: Vec<String>, cfg: &Config) {
     });
     match found {
         Some(n) if !single => n.insert(rest),
-        // 同じものが 2 つある
+        // Two of the same
         Some(n) if n.ends == rest => {}
         _ => {
             let mut n = Node::default();
@@ -563,7 +566,7 @@ impl Item {
     }
 }
 
-/// rustdoc が Rust として動かすコードブロックなら、その edition。
+/// The edition of a code block that rustdoc runs as Rust.
 fn rust_block(info: &str, default: Edition) -> Option<Edition> {
     let mut edition = default;
     for w in info.split([',', ' ', '\t']).filter(|w| !w.is_empty()) {
@@ -579,10 +582,10 @@ fn rust_block(info: &str, default: Edition) -> Option<Edition> {
     Some(edition)
 }
 
-/// 隠し行（`# ` で始まる行）を整形の間だけコメントにする印。
+/// Marks hidden lines (starting with `# `), which are comments while the code is formatted.
 const HIDDEN: &str = "//#arf#";
 
-/// 文の並びとして整形する。できなければ `None`。
+/// Formats the text as statements, or `None` if that fails.
 fn format_code(code: &[&str], unit: &str, cfg: &Config) -> Option<Vec<String>> {
     let mut lines = Vec::with_capacity(code.len());
     let mut hidden = 0;
@@ -598,7 +601,8 @@ fn format_code(code: &[&str], unit: &str, cfg: &Config) -> Option<Vec<String>> {
             lines.push(l.to_string());
         }
     }
-    // 中を 1 段下げて関数に入れ、整形してから戻す。文字列の続きの行は動かさない。
+    // Indent the code, put it into a function, format, and undo that. Lines inside strings stay in
+    // place.
     let text = lines.join("\n");
     let fixed = lines_in_strings(&text)?;
     let mut src = String::from("fn main() {\n");
@@ -627,7 +631,7 @@ fn format_code(code: &[&str], unit: &str, cfg: &Config) -> Option<Vec<String>> {
     (hidden == 0 && !new.is_empty()).then_some(new)
 }
 
-/// 文字列の途中から始まる行。
+/// Lines that start inside a string.
 fn lines_in_strings(text: &str) -> Option<std::collections::HashSet<usize>> {
     let t = lexer::lex(text).ok()?;
     let mut out = std::collections::HashSet::new();
