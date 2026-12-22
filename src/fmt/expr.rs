@@ -893,7 +893,7 @@ impl Fmt<'_> {
         }
         let vert = self.ir.cat(m);
         let flat = if force { INF } else { self.ir.flat(one) };
-        self.ir.choice(one, Rule::Always(vert), vert, flat)
+        self.ir.choice_of(one, vert, flat)
     }
 
     // ---- 右辺 ----

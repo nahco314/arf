@@ -41,7 +41,7 @@ pub struct Fmt<'a> {
 #[derive(Clone, Copy)]
 struct Hug {
     doc: D,
-    lines: u32,
+    lines: u16,
     last_flat: u32,
 }
 

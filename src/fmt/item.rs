@@ -699,7 +699,7 @@ impl Fmt<'_> {
         let h = if br == HARD {
             let next = self.ir.seq(&[head, HARD, pre, LBRACE]);
             let flat = self.ir.flat(same);
-            self.ir.choice(same, Rule::Always(next), next, flat)
+            self.ir.choice_of(same, next, flat)
         } else {
             same
         };
@@ -1199,6 +1199,6 @@ impl Fmt<'_> {
         let v = self.block_of(o, b, RBRACE);
         // rustfmt は `;` を二重に数える
         let flat = self.ir.flat(one) + 2;
-        self.ir.choice(one, Rule::Always(v), v, flat)
+        self.ir.choice_of(one, v, flat)
     }
 }

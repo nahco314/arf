@@ -76,9 +76,16 @@ pub enum Kind {
         n: u32,
         bar: bool,
     },
+    /// `one` if it fits, otherwise `vert`.
+    Either {
+        one: D,
+        vert: D,
+    },
+    /// `one` if it fits, otherwise what the rule says. `exp` is the most likely broken shape.
     Choice {
         one: D,
         rule: u32,
+        exp: D,
     },
     Flat(D),
     Force(D),
@@ -104,13 +111,8 @@ pub struct Attr {
     pub head: u32,
     /// 中は平らなまま、最初の強制改行までの幅。
     pub open: u32,
-    /// 一番外側だけ割ったときの行数。
-    pub lines: u32,
-    /// 全部割ったときの先頭行、2 行目以降の最大、最終行の幅。
-    pub first: u32,
-    pub rest: u32,
-    pub last: u32,
-    pub multi: bool,
+    /// Number of lines when only the outermost level is broken. Saturates.
+    pub lines: u16,
     pub can_break: bool,
 }
 
@@ -124,7 +126,7 @@ pub struct Hugged {
     pub head: u32,
     /// 先頭行が 1 行の上限を超えるので、開かないほうがよいか。
     pub long: bool,
-    pub lines: u32,
+    pub lines: u16,
     /// 引数を縦に置いて短く済むときの、名前と `(`、最も長い引数の幅。
     pub open: (u32, u32),
 }
@@ -132,12 +134,11 @@ pub struct Hugged {
 /// 1 行に収まらないときの候補の選び方。どれも属性だけを見て O(1) で決まる。
 #[derive(Clone, Copy, Debug)]
 pub enum Rule {
-    Always(D),
     /// 一覧の最後の要素だけを開くか、縦に並べるか。
     List {
         hug: Option<(D, u32)>,
         /// 1 引数がチェーンで、縦に置けば短く済むときの (行数, 平らな幅)。
-        chain: Option<(u32, u32)>,
+        chain: Option<(u16, u32)>,
         /// 1 引数が 2 行で次の行なら 1 行になるときの幅。
         next: u32,
         special: Option<(D, u32, u32)>,
@@ -190,22 +191,11 @@ pub enum Rule {
         whole: u32,
     },
     /// 1 行の幅が（後続を除いて）収まれば `one`。
-    Fits {
-        one: D,
-        width: u32,
-        vert: D,
-    },
+    Fits { one: D, width: u32, vert: D },
     /// 次の行なら 1 行に収まれば `next`。
-    Below {
-        one: D,
-        next: D,
-    },
+    Below { one: D, next: D },
     /// `one` の先頭行が収まれば `one`。
-    Head {
-        one: D,
-        head: u32,
-        vert: D,
-    },
+    Head { one: D, head: u32, vert: D },
 }
 
 /// Memory of an `Ir`, kept from one file to the next.
@@ -333,7 +323,6 @@ impl<'a> Ir<'a> {
                 Attr {
                     flat,
                     lines,
-                    multi: true,
                     can_break: true,
                     ..Attr::default()
                 },
@@ -347,7 +336,6 @@ impl<'a> Ir<'a> {
             Attr {
                 flat: INF,
                 lines: 2,
-                multi: true,
                 can_break: true,
                 ..Attr::default()
             },
@@ -369,8 +357,6 @@ impl<'a> Ir<'a> {
                 head: w,
                 open: w,
                 lines: 1,
-                first: w,
-                last: w,
                 ..Attr::default()
             },
         )
@@ -383,28 +369,14 @@ impl<'a> Ir<'a> {
             let w = width_of(s);
             return self.leaf(kind, w);
         }
-        let mut lines = 0;
-        let (mut first, mut rest, mut last) = (0, 0, 0);
-        for l in s.lines() {
-            last = width_of(l);
-            if lines == 0 {
-                first = last;
-            } else {
-                rest = rest.max(last);
-            }
-            lines += 1;
-        }
+        let first = width_of(s.lines().next().unwrap_or(""));
         self.add(
             kind,
             Attr {
                 flat: INF,
                 head: first,
                 open: first,
-                lines,
-                first,
-                rest,
-                last,
-                multi: true,
+                lines: s.lines().count().min(u16::MAX as usize) as u16,
                 can_break: true,
             },
         )
@@ -444,13 +416,7 @@ impl<'a> Ir<'a> {
                 }
                 let w = spaced as u32 + width_of(self.t.text(self.src, i));
                 let a = &mut self.attr[self.span as usize];
-                for x in [
-                    &mut a.flat,
-                    &mut a.head,
-                    &mut a.open,
-                    &mut a.first,
-                    &mut a.last,
-                ] {
+                for x in [&mut a.flat, &mut a.head, &mut a.open] {
                     *x += w;
                 }
                 return;
@@ -462,25 +428,22 @@ impl<'a> Ir<'a> {
     }
     pub fn comment(&mut self, i: u32) -> D {
         let c = self.t.comments[i as usize];
-        let s = self.src[c.start as usize..c.end as usize].trim_end();
         if c.block {
+            let s = &self.src[c.start as usize..c.end as usize];
             return self.text(Kind::Comment(i), s);
         }
         // 行コメントの後は必ず改行する。幅は折り方の判断に入れない。
-        let w = width_of(s);
         self.add(
             Kind::Comment(i),
             Attr {
                 flat: INF,
                 lines: 1,
-                first: w,
-                last: w,
                 ..Attr::default()
             },
         )
     }
     pub fn raw(&mut self, lo: u32, hi: u32, shift: bool) -> D {
-        let s = &self.src[self.t.start[lo as usize] as usize..self.t.end[hi as usize - 1] as usize];
+        let s = self.slice(lo, hi);
         self.text(Kind::Raw { lo, hi, shift }, s)
     }
 
@@ -574,14 +537,9 @@ impl<'a> Ir<'a> {
                 b.width(1);
             }
         }
-        let mut b = b.attr;
-        if b.multi {
-            b.rest += self.tab;
-            b.last += self.tab;
-        }
         let mut a = Joined::default();
         one(&mut a, kids[0]);
-        a.add(Kind::Nil, &b);
+        a.add(Kind::Nil, &b.attr);
         one(&mut a, HARD);
         one(&mut a, kids[1]);
         self.add(Kind::Column { at, n, trailing }, a.attr)
@@ -597,12 +555,7 @@ impl<'a> Ir<'a> {
         if d == NIL {
             return NIL;
         }
-        let mut a = self.attr[d as usize];
-        if a.multi {
-            a.rest += self.tab;
-            a.last += self.tab;
-        }
-        self.add(Kind::Indent(d), a)
+        self.add(Kind::Indent(d), self.attr[d as usize])
     }
     pub fn fill(&mut self, ds: &[D], bar: bool) -> D {
         let sep = if bar { 3 } else { 2 };
@@ -613,11 +566,6 @@ impl<'a> Ir<'a> {
             .fold(0, |s, &d| cap(s + self.attr[d as usize].flat + sep))
             .saturating_sub(sep);
         let f = self.attr[ds[0] as usize];
-        let widest = ds
-            .iter()
-            .map(|&d| self.attr[d as usize].flat)
-            .max()
-            .unwrap_or(0);
         self.add(
             Kind::Fill {
                 at,
@@ -629,10 +577,6 @@ impl<'a> Ir<'a> {
                 head: f.head,
                 open: f.open,
                 lines: 1,
-                first: widest,
-                rest: widest,
-                last: widest,
-                multi: ds.len() > 1,
                 can_break: ds.len() > 1,
             },
         )
@@ -643,16 +587,22 @@ impl<'a> Ir<'a> {
         a.flat = cap(flat);
         self.rules.push(rule);
         let rule = self.rules.len() as u32 - 1;
-        self.add(Kind::Choice { one, rule }, a)
+        self.add(Kind::Choice { one, rule, exp }, a)
+    }
+    /// `one`, or `vert` if its width `flat` does not fit.
+    pub fn choice_of(&mut self, one: D, vert: D, flat: u32) -> D {
+        let mut a = self.attr[vert as usize];
+        a.flat = cap(flat);
+        self.add(Kind::Either { one, vert }, a)
     }
     /// 収まれば `one`、駄目なら `vert`。
     pub fn either(&mut self, one: D, vert: D) -> D {
         let flat = self.flat(one);
-        self.choice(one, Rule::Always(vert), vert, flat)
+        self.choice_of(one, vert, flat)
     }
     pub fn either_capped(&mut self, one: D, vert: D, ok: bool) -> D {
         let flat = if ok { self.flat(one) } else { INF };
-        self.choice(one, Rule::Always(vert), vert, flat)
+        self.choice_of(one, vert, flat)
     }
     pub fn flatten(&mut self, d: D) -> D {
         let x = self.attr[d as usize];
@@ -663,8 +613,6 @@ impl<'a> Ir<'a> {
                 head: x.flat,
                 open: x.flat,
                 lines: 1,
-                first: x.flat,
-                last: x.flat,
                 ..Attr::default()
             }
         } else {
@@ -717,10 +665,7 @@ impl<'a> Ir<'a> {
     /// 1 行の形を捨てたもの。
     pub fn broken(&self, d: D) -> D {
         match self.kind[d as usize] {
-            Kind::Choice { rule, .. } => match self.rules[rule as usize] {
-                Rule::Always(x) => x,
-                _ => d,
-            },
+            Kind::Either { vert, .. } => vert,
             _ => d,
         }
     }
@@ -739,7 +684,7 @@ impl<'a> Ir<'a> {
     pub fn no_flat(&mut self, d: D) {
         self.attr[d as usize].flat = INF;
     }
-    pub fn set_lines(&mut self, d: D, lines: u32) {
+    pub fn set_lines(&mut self, d: D, lines: u16) {
         self.attr[d as usize].lines = lines;
     }
     #[inline]
@@ -750,10 +695,115 @@ impl<'a> Ir<'a> {
     pub fn a(&self, d: D) -> Attr {
         self.attr[d as usize]
     }
-    /// 全部割ったときの最も長い行。
+    /// The longest line when everything is broken.
     pub fn wmin(&self, d: D) -> u32 {
-        let a = self.attr[d as usize];
-        a.first.max(a.rest)
+        let s = self.shape(d);
+        s.first.max(s.rest)
+    }
+    /// Only needed in one place, so it is not an attribute.
+    fn shape(&self, d: D) -> Shape {
+        let word = |w| Shape {
+            first: w,
+            last: w,
+            ..Shape::default()
+        };
+        let newline = Shape {
+            multi: true,
+            ..Shape::default()
+        };
+        let all = |ds: &[D]| {
+            ds.iter()
+                .fold(Shape::default(), |s, &d| s.join(self.shape(d)))
+        };
+        let text = |s: &str| {
+            s.split('\n')
+                .map(|l| word(width_of(l.trim_end_matches('\r'))))
+                .reduce(|a, b| a.join(newline).join(b))
+                .unwrap_or_default()
+        };
+        match self.kind[d as usize] {
+            Kind::Nl(_) => newline,
+            Kind::Tall(i) => text(self.t.text(self.src, i)),
+            Kind::Raw { lo, hi, .. } => text(self.slice(lo, hi)),
+            Kind::Comment(i) => {
+                let c = self.t.comments[i as usize];
+                text(self.src[c.start as usize..c.end as usize].trim_end())
+            }
+            Kind::Concat { at, n } => all(&self.kids[at as usize..(at + n) as usize]),
+            Kind::Row { at, n } => {
+                let kids = &self.kids[at as usize..(at + 2 + n) as usize];
+                let mut s = self.shape(kids[0]);
+                for (i, &d) in kids[2..].iter().enumerate() {
+                    s = s.join(word(if i > 0 { 2 } else { 0 })).join(self.shape(d));
+                }
+                s.join(self.shape(kids[1]))
+            }
+            Kind::Column { at, n, trailing } => {
+                let kids = &self.kids[at as usize..(at + 2 + n) as usize];
+                let mut s = Shape::default();
+                for (i, &d) in kids[2..].iter().enumerate() {
+                    let comma = trailing || i + 1 < n as usize;
+                    s = s.join(newline).join(self.shape(d)).join(word(comma as u32));
+                }
+                let s = self.shape(kids[0]).join(s.indent(self.tab));
+                s.join(newline).join(self.shape(kids[1]))
+            }
+            Kind::Indent(x) | Kind::Tail(_, x) => self.shape(x).indent(self.tab),
+            Kind::Orphan(x) => newline.join(self.shape(x)).indent(self.tab),
+            Kind::Fill { at, n, .. } => {
+                let kids = &self.kids[at as usize..(at + n) as usize];
+                let w = kids.iter().map(|&d| self.flat(d)).max().unwrap_or(0);
+                Shape {
+                    first: w,
+                    rest: w,
+                    last: w,
+                    multi: n > 1,
+                }
+            }
+            Kind::Either { vert: x, .. } | Kind::Choice { exp: x, .. } | Kind::Force(x) => {
+                self.shape(x)
+            }
+            Kind::Flat(x) if self.flat(x) >= INF => self.shape(x),
+            _ => word(self.flat(d)),
+        }
+    }
+    fn slice(&self, lo: u32, hi: u32) -> &'a str {
+        &self.src[self.t.start[lo as usize] as usize..self.t.end[hi as usize - 1] as usize]
+    }
+}
+
+/// Widths when everything is broken: the first line, the longest of the others, the last line.
+#[derive(Clone, Copy, Default)]
+struct Shape {
+    first: u32,
+    rest: u32,
+    last: u32,
+    multi: bool,
+}
+
+impl Shape {
+    fn join(mut self, x: Shape) -> Shape {
+        let line = cap(self.last + x.first);
+        if self.multi {
+            self.rest = self.rest.max(line);
+        } else {
+            self.first = line;
+        }
+        if x.multi {
+            self.rest = self.rest.max(x.rest).max(x.last);
+            self.last = x.last;
+            self.multi = true;
+        } else {
+            self.last = line;
+        }
+        self
+    }
+    fn indent(mut self, tab: u32) -> Shape {
+        if self.multi {
+            self.rest += tab;
+            self.last += tab;
+        }
+        self
     }
 }
 
@@ -789,24 +839,11 @@ impl Joined {
             a.can_break = x.can_break;
         }
         if let Kind::Nl(nl) = kind {
-            a.lines += if nl == Nl::Empty { 2 } else { 1 };
+            a.lines = a.lines.saturating_add(if nl == Nl::Empty { 2 } else { 1 });
         } else if tall {
-            a.lines += x.lines - 1;
+            a.lines = a.lines.saturating_add(x.lines - 1);
         }
         a.flat = cap(a.flat + x.flat);
-        let line = cap(a.last + x.first);
-        if !a.multi {
-            a.first = line;
-        } else {
-            a.rest = a.rest.max(line);
-        }
-        if x.multi {
-            a.rest = a.rest.max(x.rest).max(x.last);
-            a.last = x.last;
-            a.multi = true;
-        } else {
-            a.last = line;
-        }
     }
     /// Something `w` wide that cannot break.
     #[inline(always)]
@@ -819,12 +856,6 @@ impl Joined {
             a.head = cap(a.head + w);
         }
         a.flat = cap(a.flat + w);
-        a.last = cap(a.last + w);
-        if a.multi {
-            a.rest = a.rest.max(a.last);
-        } else {
-            a.first = a.last;
-        }
     }
 }
 
@@ -1098,11 +1129,11 @@ pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) {
                 p.comments.push(i);
                 let c = ir.t.comments[i as usize];
                 let s = trim_comment(&ir.src[c.start as usize..c.end as usize], c.kind);
-                if a.multi {
+                if c.block && a.lines > 1 {
                     let at = if p.at_start { p.col } else { ind };
                     p.reindent(s, at, c.start as usize, &[], true);
                 } else {
-                    p.put(s, a.last);
+                    p.put(s, width_of(s));
                 }
             }
             Kind::Raw { lo, hi, shift } => {
@@ -1117,7 +1148,7 @@ pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) {
                     }
                 }
                 let text = &ir.src[s..e];
-                if shift && a.multi {
+                if shift && a.lines > 1 {
                     let strings: Vec<_> = (lo..hi)
                         .filter(|&i| matches!(ir.t.kind[i as usize], T::Str | T::RawStr))
                         .map(|i| {
@@ -1207,7 +1238,17 @@ pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) {
                 ind,
                 tail,
             }),
-            Kind::Choice { one, rule } => {
+            Kind::Either { one, vert } => {
+                let one_line = flat || (!force && p.cur() + a.flat + tail <= width);
+                st.push(Frame {
+                    d: if one_line { one } else { vert },
+                    flat: one_line,
+                    force: false,
+                    ind,
+                    tail,
+                });
+            }
+            Kind::Choice { one, rule, .. } => {
                 let col = p.cur();
                 if flat || (!force && col + a.flat + tail <= width) {
                     st.push(Frame {
@@ -1369,7 +1410,6 @@ impl Ir<'_> {
     ) -> (D, bool) {
         let tab = self.tab;
         let d = match *rule {
-            Rule::Always(d) => d,
             Rule::List {
                 hug,
                 chain,
@@ -1550,3 +1590,4 @@ impl Ir<'_> {
         (d, false)
     }
 }
+const _: () = assert!(size_of::<Attr>() == 16 && size_of::<Kind>() == 16);
