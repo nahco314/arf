@@ -8,7 +8,7 @@ A fast Rust formatter in rustfmt's style that does not give up on hard code.
 
 ## Why arf
 
-- **Fast.** `--check` on 1,091 files (500,000 lines) takes 38 ms; rustfmt takes 1.7 s. Deep nesting does not slow it down.
+- **Fast.** `--check` on 1,091 files (500,000 lines) takes 38 ms; rustfmt takes 1.8 s. Deep nesting does not slow it down.
 - **Never gives up.** A long string literal or a comment in an odd place makes rustfmt leave whole statements unformatted. arf formats everything around it.
 - **Never corrupts.** Before writing a file, arf checks that every token and comment is still there. On a syntax error it changes nothing.
 - **Standalone.** No rustc internals and no dependencies. It builds with stable Rust and runs in wasm.
@@ -170,8 +170,8 @@ Medians from `bench/run.py` on an Apple M4.
 |---|---|---|---|
 | one file with only `fn main() { return; }` | 3.6 ms | 20.9 ms | 6x |
 | one file of about 500 lines | 3.8 ms | 22.0 ms | 6x |
-| one file of about 100,000 lines | 52 ms | 486 ms | 9x |
-| `--check` on 1,091 files (500,000 lines) | 38 ms | 1,722 ms | 46x |
+| one file of about 100,000 lines | 47 ms | 446 ms | 9x |
+| `--check` on 1,091 files (500,000 lines) | 38 ms | 1,819 ms | 48x |
 | chain of 2,000 method calls | 4.8 ms | 332 ms | 69x |
 | function calls nested 500 deep | 4.5 ms | stopped after 30 s | |
 

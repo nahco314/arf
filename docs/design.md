@@ -43,12 +43,13 @@ The list of syntax constructs follows `rust.ungram` and the Rust Reference.
 Everything is a flat array referenced by 32-bit indices. There is no per-node allocation.
 
 ```
-tokens  : kind[u8] flags[u8] start[u32] end[u32] pair[u32]   pair = matching bracket
-          flags = preceded by a newline / blank line / comment / joined to the next
+tokens  : start[u32] end[u32] pair[u32] kind[u8] flags[u8]   pair = matching bracket
+          flags = preceded by a newline / blank line / comment / joined to the next / string of several lines
 comments: start end before_token kind same-line or own-line
 nodes   : kind[u8] lo[u32] hi[u32] size[u32]                 preorder
 ```
 
+- A token takes 16 bytes. Its fields are kept together, because the parser and the formatter usually read several of them at once.
 - A node's first child follows it, and the next sibling is `size` further on. The tree can be read front to back without chasing pointers.
 - `>>` `&&` `||` and so on are lexed one character at a time and combined using the "joined to the next" flag, so types and expressions can read them differently.
 - `$name` is a single identifier token. No substitution and restoration as in rustfmt is needed.
@@ -104,6 +105,7 @@ So that reparsing nested macros does not grow exponentially, ranges that failed 
 ```
 Doc = token | constant string | comment | verbatim range
     | line break (flat: nothing or a space / forced / blank line)
+    | Plain(range of tokens)                      // formatted already; its shapes are built only if it does not fit
     | Concat(range of children) | Indent(child) | Fill(range of children)
     | Row(items) | Column(items)                 // a list on one line / one item per line, sharing the items
     | Choice { one-line form, rule }              // the rule picks one candidate when it does not fit
@@ -327,9 +329,9 @@ Apple M4 (10 cores), medians from `bench/run.py`.
 |---|---|---|---|
 | one file with only `fn main() { return; }` | 3.6 ms | 20.9 ms | 6x |
 | one file of about 500 lines | 3.8 ms | 22.0 ms | 6x |
-| one file of about 100,000 lines | 52 ms | 486 ms | 9x |
-| `--check` on 1,091 files (500,000 lines) | 38 ms | 1,722 ms | 46x |
-| rewriting 1,091 files | 117 ms | 1,953 ms | 17x |
+| one file of about 100,000 lines | 47 ms | 446 ms | 9x |
+| `--check` on 1,091 files (500,000 lines) | 38 ms | 1,819 ms | 48x |
+| rewriting 1,091 files | 98 ms | 2,064 ms | 21x |
 | chain of 2,000 calls | 4.8 ms | 332 ms | 69x |
 | function calls 500 deep | 4.5 ms | stopped after 30 s | |
 
@@ -337,7 +339,7 @@ Apple M4 (10 cores), medians from `bench/run.py`.
 - Only files that change are written, to a temporary file which then replaces the original.
 - The results of searching for config files and `Cargo.toml` are cached per directory.
 - No `unsafe` is used. When processing one file, formatting (IR construction and printing) takes a little more than half of the time.
-- **Short statements that are formatted already** become a single leaf (`src/fmt/plain.rs`). A quick look at the tree and the gaps between tokens decides whether the one-line form is certain to be the source text. Shapes for breaking are not built, on the assumption that the statement fits. If the printer finds one that does not, the file is formatted again without this shortcut, so the time stays linear.
+- **Code on one line that is formatted already** becomes a single leaf, `Plain` (`src/fmt/plain.rs`): statements, arguments, arms, fields, heads of functions and blocks. A quick look at the tree and the gaps between tokens decides whether the one-line form is certain to be the source text. Shapes for breaking are not built, on the assumption that the code fits. If the printer reaches a leaf that does not, it has the shapes of that leaf built on the spot and goes on with them. Leaves are used only where nothing around them depends on how they would break, such as at the start of a line.
 - Tokens that keep their spacing are joined into one leaf, so runs like `pub fn name` are copied in one piece.
 - Each thread keeps its buffers from one file to the next. Together with inline storage for short lists, hardly any memory is allocated per node.
 - The released binaries for Linux and macOS are built with a profile recorded while formatting this repository (`.github/workflows/release.yml`), which makes them about 10% faster than a plain `cargo build --release`. The table shows the plain build.
