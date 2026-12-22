@@ -975,10 +975,12 @@ impl Printer {
             }
             n %= self.tab as usize;
         }
-        const S: &[u8] = b"                                                                ";
+        const S: [u8; 32] = [b' '; 32];
         while n > 0 {
             let k = n.min(S.len());
-            self.out.extend_from_slice(&S[..k]);
+            let end = self.out.len() + k;
+            self.out.extend_from_slice(&S);
+            self.out.truncate(end);
             n -= k;
         }
     }

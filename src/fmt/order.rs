@@ -2,12 +2,13 @@
 
 use super::*;
 use crate::config::GroupImports;
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 pub(super) enum Seg<'a> {
     /// `self` `super` `crate`。先のものほど前に来る。
     Key(u8, Option<&'a str>),
-    Ident(String, Option<&'a str>),
+    Ident(Cow<'a, str>, Option<&'a str>),
     Glob,
     List(Vec<Vec<Seg<'a>>>),
 }
@@ -160,10 +161,13 @@ impl<'a> Fmt<'a> {
                 T::Star => v.push(Seg::Glob),
                 _ => {
                     let g = std::mem::take(&mut global) && self.cfg.edition >= Edition::E2018;
-                    v.push(Seg::Ident(
-                        format!("{}{}", if g { "::" } else { "" }, self.text(i)),
-                        a,
-                    ));
+                    let name = self.text(i);
+                    let name = if g {
+                        Cow::Owned(format!("::{name}"))
+                    } else {
+                        Cow::Borrowed(name)
+                    };
+                    v.push(Seg::Ident(name, a));
                 }
             }
             i += if a.is_some() { 3 } else { 1 };
