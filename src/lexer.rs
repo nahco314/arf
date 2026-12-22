@@ -66,6 +66,15 @@ pub struct Tokens {
 }
 
 impl Tokens {
+    fn clear(&mut self) {
+        self.kind.clear();
+        self.flags.clear();
+        self.start.clear();
+        self.end.clear();
+        self.pair.clear();
+        self.comments.clear();
+        self.prologue = 0;
+    }
     pub fn len(&self) -> usize {
         self.kind.len()
     }
@@ -204,7 +213,7 @@ struct Lexer<'a> {
     src: &'a str,
     b: &'a [u8],
     pos: usize,
-    out: Tokens,
+    out: &'a mut Tokens,
     open: Vec<u32>,
 }
 
@@ -218,6 +227,13 @@ fn err<X>(offset: usize, msg: impl Into<String>) -> R<X> {
 }
 
 pub fn lex(src: &str) -> R<Tokens> {
+    let mut t = Tokens::default();
+    lex_into(src, &mut t)?;
+    Ok(t)
+}
+/// Like `lex`, reusing the memory of `out`.
+pub fn lex_into(src: &str, out: &mut Tokens) -> R<()> {
+    out.clear();
     if src.len() > u32::MAX as usize / 2 {
         return err(0, "file is too large");
     }
@@ -225,7 +241,7 @@ pub fn lex(src: &str) -> R<Tokens> {
         src,
         b: src.as_bytes(),
         pos: 0,
-        out: Tokens::default(),
+        out,
         open: Vec::new(),
     };
     let cap = src.len() / 4 + 16;
@@ -235,8 +251,7 @@ pub fn lex(src: &str) -> R<Tokens> {
     lx.out.end.reserve(cap);
     lx.out.pair.reserve(cap);
     lx.prologue()?;
-    lx.run()?;
-    Ok(lx.out)
+    lx.run()
 }
 
 impl<'a> Lexer<'a> {

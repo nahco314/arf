@@ -7,7 +7,7 @@ use crate::lexer::{Error, JOINT, T, Tokens};
 use crate::tree::{N, Node, Tree};
 use std::collections::HashMap;
 
-struct Event {
+pub struct Event {
     /// Tombstone は無視する。
     kind: N,
     /// 開始なら最初のトークン、終了なら最後のトークンの次。
@@ -36,6 +36,13 @@ enum MacroResult {
     Opaque,
 }
 
+#[derive(Default)]
+pub struct Buffers {
+    events: Vec<Event>,
+    stack: Vec<u32>,
+    chain: Vec<N>,
+}
+
 struct Parser<'a> {
     src: &'a str,
     t: &'a Tokens,
@@ -49,13 +56,22 @@ struct Parser<'a> {
 }
 
 pub fn parse(src: &str, t: &Tokens) -> R<Tree> {
+    let mut tree = Tree::default();
+    parse_into(src, t, &mut Buffers::default(), &mut tree)?;
+    Ok(tree)
+}
+/// Like `parse`, reusing the memory of `buf` and `tree`.
+pub fn parse_into(src: &str, t: &Tokens, buf: &mut Buffers, tree: &mut Tree) -> R {
+    let mut ev = std::mem::take(&mut buf.events);
+    ev.clear();
+    ev.reserve(t.len() * 2);
     let end = t.len() as u32 - 1;
     let mut p = Parser {
         src,
         t,
         p: 0,
         end,
-        ev: Vec::with_capacity(t.len() * 2),
+        ev,
         depth: 0,
         macros: HashMap::new(),
         has_larrow: src.contains("<-"),
@@ -67,15 +83,24 @@ pub fn parse(src: &str, t: &Tokens) -> R<Tree> {
         link: 0,
     });
     let m = p.open();
-    p.items_until_end()?;
+    let r = p.items_until_end();
     p.close(m, N::File);
-    Ok(build(p.ev))
+    buf.events = p.ev;
+    r?;
+    build(buf, &mut tree.nodes);
+    Ok(())
 }
 
-fn build(mut ev: Vec<Event>) -> Tree {
-    let mut nodes: Vec<Node> = Vec::with_capacity(ev.len() / 2);
-    let mut stack: Vec<u32> = Vec::new();
-    let mut chain = Vec::new();
+fn build(buf: &mut Buffers, nodes: &mut Vec<Node>) {
+    let Buffers {
+        events: ev,
+        stack,
+        chain,
+    } = buf;
+    nodes.clear();
+    nodes.reserve(ev.len() / 2);
+    stack.clear();
+    chain.clear();
     for i in 1..ev.len() {
         let Event { kind, tok, link } = ev[i];
         if link == CLOSE {
@@ -112,7 +137,6 @@ fn build(mut ev: Vec<Event>) -> Tree {
         }
     }
     debug_assert!(stack.is_empty());
-    Tree { nodes }
 }
 
 #[derive(Clone, Copy, PartialEq)]

@@ -52,8 +52,9 @@ pub fn rewrite(src: &str, t: &Tokens, tree: &Tree, cfg: &Config) -> Result<Optio
         offset: at,
         msg: "internal error: the rewritten source differs; the file is left unchanged".into(),
     };
-    let (t2, tree2) = crate::read(&out, cfg).map_err(|_| changed(0))?;
-    let new = Source::new(&out, &t2, &tree2);
+    let mut again = crate::Formatter::default();
+    again.read(&out, cfg).map_err(|_| changed(0))?;
+    let new = Source::new(&out, &again.tokens, &again.tree);
     if old.meaning(cfg) != new.meaning(cfg) {
         return Err(changed(0));
     }

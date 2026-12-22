@@ -11,69 +11,85 @@ pub use config::Config;
 use config::NewlineStyle;
 pub use lexer::Error;
 
-/// ファイル 1 つを整形する。ファイルにも環境にも触れない。
+/// Formats one file. Touches neither files nor the environment.
 pub fn format(src: &str, config: &Config) -> Result<String, Error> {
-    let (tokens, tree) = read(src, config)?;
-    let mut out = None;
-    if rewrite::wanted(config)
-        && let Some(new) = rewrite::rewrite(src, &tokens, &tree, config)?
-    {
-        let (tokens, tree) = read(&new, config)?;
-        out = layout(&new, &tokens, &tree, config)?;
-    }
-    if out.is_none() {
-        out = layout(src, &tokens, &tree, config)?;
-    }
-    let Some(mut out) = out else {
-        return Ok(src.to_string());
-    };
-    let crlf = match config.newline_style {
-        NewlineStyle::Auto => src.contains("\r\n"),
-        NewlineStyle::Native => cfg!(windows),
-        NewlineStyle::Unix => false,
-        NewlineStyle::Windows => true,
-    };
-    if crlf || out.contains('\r') {
-        out = out.replace("\r\n", "\n");
-    }
-    if crlf {
-        out = out.replace('\n', "\r\n");
-    }
-    Ok(out)
+    let mut f = Formatter::default();
+    f.format(src, config)?;
+    Ok(f.scratch.printed.text)
 }
 
-fn read(src: &str, config: &Config) -> Result<(lexer::Tokens, tree::Tree), Error> {
-    let mut tokens = lexer::lex(src)?;
-    if config.edition == config::Edition::E2015 {
-        tokens.demote_async();
-    }
-    let tree = parser::parse(src, &tokens)?;
-    Ok((tokens, tree))
+/// Formats files one after another, reusing the memory.
+#[derive(Default)]
+pub struct Formatter {
+    tokens: lexer::Tokens,
+    tree: tree::Tree,
+    parser: parser::Buffers,
+    scratch: fmt::Scratch,
 }
 
-/// ファイル全体が `#![rustfmt::skip]` なら `None`。
-fn layout(
-    src: &str,
-    tokens: &lexer::Tokens,
-    tree: &tree::Tree,
-    config: &Config,
-) -> Result<Option<String>, Error> {
-    let Some((printed, reordered)) = fmt::build(src, tokens, tree, config) else {
-        return Ok(None);
-    };
-    verify::check(src, tokens, &printed, &reordered)?;
-    let head = src[..tokens.prologue as usize].trim_end();
-    let mut out = printed.text;
-    if out.is_empty() {
-        out.push('\n');
+impl Formatter {
+    pub fn format(&mut self, src: &str, config: &Config) -> Result<&str, Error> {
+        self.read(src, config)?;
+        let mut done = None;
+        if rewrite::wanted(config)
+            && let Some(new) = rewrite::rewrite(src, &self.tokens, &self.tree, config)?
+        {
+            self.read(&new, config)?;
+            done = Some(self.layout(&new, config)?);
+        }
+        let done = match done {
+            Some(d) => d,
+            None => self.layout(src, config)?,
+        };
+        let out = &mut self.scratch.printed.text;
+        if !done {
+            out.clear();
+            out.push_str(src);
+            return Ok(out);
+        }
+        let crlf = match config.newline_style {
+            NewlineStyle::Auto => src.contains("\r\n"),
+            NewlineStyle::Native => cfg!(windows),
+            NewlineStyle::Unix => false,
+            NewlineStyle::Windows => true,
+        };
+        if crlf || out.contains('\r') {
+            *out = out.replace("\r\n", "\n");
+        }
+        if crlf {
+            *out = out.replace('\n', "\r\n");
+        }
+        Ok(out)
     }
-    if !head.is_empty() {
-        let rest = &src[head.len()..];
-        let gap = rest[..rest.len() - rest.trim_start().len()]
-            .matches('\n')
-            .count();
-        out.insert_str(0, if gap > 1 { "\n\n" } else { "\n" });
-        out.insert_str(0, head);
+
+    fn read(&mut self, src: &str, config: &Config) -> Result<(), Error> {
+        lexer::lex_into(src, &mut self.tokens)?;
+        if config.edition == config::Edition::E2015 {
+            self.tokens.demote_async();
+        }
+        parser::parse_into(src, &self.tokens, &mut self.parser, &mut self.tree)
     }
-    Ok(Some(out))
+
+    /// `false` if the whole file is marked `#![rustfmt::skip]`.
+    fn layout(&mut self, src: &str, config: &Config) -> Result<bool, Error> {
+        let t = &self.tokens;
+        if !fmt::build(src, t, &self.tree, config, &mut self.scratch) {
+            return Ok(false);
+        }
+        verify::check(src, t, &self.scratch.printed, &self.scratch.reordered)?;
+        let head = src[..t.prologue as usize].trim_end();
+        let out = &mut self.scratch.printed.text;
+        if out.is_empty() {
+            out.push('\n');
+        }
+        if !head.is_empty() {
+            let rest = &src[head.len()..];
+            let gap = rest[..rest.len() - rest.trim_start().len()]
+                .matches('\n')
+                .count();
+            out.insert_str(0, if gap > 1 { "\n\n" } else { "\n" });
+            out.insert_str(0, head);
+        }
+        Ok(true)
+    }
 }

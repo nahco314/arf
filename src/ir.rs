@@ -196,6 +196,17 @@ pub enum Rule {
     },
 }
 
+/// Memory of an `Ir`, kept from one file to the next.
+#[derive(Default)]
+pub struct Buffers {
+    kind: Vec<Kind>,
+    attr: Vec<Attr>,
+    kids: Vec<D>,
+    tails: Vec<u32>,
+    rules: Vec<Rule>,
+    stack: Vec<D>,
+}
+
 pub struct Ir<'a> {
     src: &'a str,
     t: &'a Tokens,
@@ -263,17 +274,45 @@ fn char_width(c: char) -> u32 {
 }
 
 impl<'a> Ir<'a> {
-    pub fn new(src: &'a str, t: &'a Tokens, config: &Config) -> Ir<'a> {
-        let n = t.len() * 3 + 16;
+    pub fn into_buffers(self) -> Buffers {
+        Buffers {
+            kind: self.kind,
+            attr: self.attr,
+            kids: self.kids,
+            tails: self.tails,
+            rules: self.rules,
+            stack: self.stack,
+        }
+    }
+    pub fn new(src: &'a str, t: &'a Tokens, config: &Config, buf: Buffers) -> Ir<'a> {
+        let Buffers {
+            mut kind,
+            mut attr,
+            mut kids,
+            mut tails,
+            mut rules,
+            mut stack,
+        } = buf;
+        kind.clear();
+        attr.clear();
+        kids.clear();
+        tails.clear();
+        rules.clear();
+        stack.clear();
+        // Typical sizes, measured on real code.
+        kind.reserve(t.len() * 2 + 16);
+        attr.reserve(t.len() * 2 + 16);
+        kids.reserve(t.len() * 3);
+        tails.reserve(t.len() * 3);
         let mut ir = Ir {
             src,
             t,
-            kind: Vec::with_capacity(n),
-            attr: Vec::with_capacity(n),
-            kids: Vec::with_capacity(n),
-            tails: Vec::with_capacity(n),
-            rules: Vec::new(),
-            stack: Vec::new(),
+            kind,
+            attr,
+            kids,
+            tails,
+            rules,
+            stack,
             span: NIL,
             tab: config.tab_spaces,
             marks: 0,
@@ -711,6 +750,7 @@ struct Frame {
     tail: u32,
 }
 
+#[derive(Default)]
 pub struct Printed {
     pub text: String,
     /// 出したトークンの番号（足した文字は `u32::MAX`）と、出力での位置。
@@ -863,20 +903,25 @@ impl Printer {
     }
 }
 
-pub fn print(ir: &Ir, root: D, config: &Config, cap_hint: usize) -> Printed {
+pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) {
     let width = config.max_width;
     let mut p = Printer {
-        out: String::with_capacity(cap_hint),
+        out: std::mem::take(&mut out.text),
         line_start: 0,
         lines: 0,
         col: 0,
         at_start: true,
         space: false,
-        toks: Vec::with_capacity(ir.t.len()),
-        comments: Vec::with_capacity(ir.t.comments.len()),
+        toks: std::mem::take(&mut out.toks),
+        comments: std::mem::take(&mut out.comments),
         tab: config.tab_spaces,
         hard_tabs: config.hard_tabs,
     };
+    p.out.clear();
+    p.toks.clear();
+    p.comments.clear();
+    p.out.reserve(ir.src.len() + ir.src.len() / 8 + 64);
+    p.toks.reserve(ir.t.len() + ir.t.len() / 8);
     let mut marks = vec![0u32; ir.marks as usize];
     let mut st = vec![Frame {
         d: root,
@@ -1147,11 +1192,11 @@ pub fn print(ir: &Ir, root: D, config: &Config, cap_hint: usize) -> Printed {
             }
         }
     }
-    Printed {
+    *out = Printed {
         text: p.out,
         toks: p.toks,
         comments: p.comments,
-    }
+    };
 }
 
 /// 行末の空白を落とす。doc コメントの、改行を表す 2 つ以上の空白は残す。

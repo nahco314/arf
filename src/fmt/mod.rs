@@ -53,33 +53,51 @@ struct Vert {
     align: bool,
 }
 
-pub fn build(
-    src: &str,
-    t: &Tokens,
-    tree: &Tree,
-    cfg: &Config,
-) -> Option<(Printed, Vec<(u32, u32)>)> {
+/// Memory that is kept from one file to the next.
+#[derive(Default)]
+pub struct Scratch {
+    ir: Buffers,
+    taken: Vec<bool>,
+    memo: Vec<D>,
+    pub printed: Printed,
+    pub reordered: Vec<(u32, u32)>,
+}
+
+/// Formats into `buf.printed`. `false` if the whole file is skipped.
+pub fn build(src: &str, t: &Tokens, tree: &Tree, cfg: &Config, buf: &mut Scratch) -> bool {
+    if is_skipped(src, t, tree, 0) {
+        return false;
+    }
+    let mut taken = std::mem::take(&mut buf.taken);
+    taken.clear();
+    taken.resize(t.comments.len(), false);
+    let mut memo = std::mem::take(&mut buf.memo);
+    memo.clear();
+    memo.resize(tree.nodes.len(), 0);
+    let mut reordered = std::mem::take(&mut buf.reordered);
+    reordered.clear();
     let mut f = Fmt {
-        ir: Ir::new(src, t, cfg),
+        ir: Ir::new(src, t, cfg, std::mem::take(&mut buf.ir)),
         src,
         t,
         tree,
         cfg,
-        taken: vec![false; t.comments.len()],
-        memo: vec![0; tree.nodes.len()],
+        taken,
+        memo,
         in_macro: false,
         hugs: Vec::new(),
         wide_params: Vec::new(),
         closures: Vec::new(),
         arm_end: 0,
-        reordered: Vec::new(),
+        reordered,
     };
-    if f.is_skipped(0) {
-        return None;
-    }
     let root = f.file();
-    let hint = src.len() + src.len() / 8 + 64;
-    Some((print(&f.ir, root, cfg, hint), f.reordered))
+    print(&f.ir, root, cfg, &mut buf.printed);
+    buf.ir = f.ir.into_buffers();
+    buf.taken = f.taken;
+    buf.memo = f.memo;
+    buf.reordered = f.reordered;
+    true
 }
 
 /// `rustfmt::skip` が付いているか。
