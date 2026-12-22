@@ -1,2 +1,2 @@
 principle = "comments-stay-inline"
-reason = "行内コメントを置いただけで、rustfmt は `else` を 2 行下へ送る。"
+reason = "Adding an inline comment makes rustfmt push `else` two lines down."

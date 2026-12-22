@@ -1,5 +1,5 @@
 principle = "fit-width"
-reason = "rustfmt は ` =` の分を数え忘れ、32 桁にはみ出す。外側から順に、型を次の行へ送り、次に型引数を開けば 30 桁に収まる。"
+reason = "rustfmt forgets to count ` =` and overflows to 32 columns. Working from the outside in (move the type to the next line, then break the generic arguments) fits it in 30 columns."
 
 [config]
 max_width = 30

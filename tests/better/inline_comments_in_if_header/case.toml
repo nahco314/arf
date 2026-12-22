@@ -1,5 +1,5 @@
 principle = "comments-stay-inline"
-reason = "行内コメントを置いただけで、rustfmt は `if` と条件を別々の行に分ける。"
+reason = "Adding an inline comment makes rustfmt put `if` and the condition on separate lines."
 
 [witness]
 "/* a */ " = ""

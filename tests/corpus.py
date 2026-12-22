@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""corpus.toml のコミットを tests/.cache/corpus/<name> に取得する。取得済みなら何もしない。"""
+"""Fetch the commits in corpus.toml into tests/.cache/corpus/<name>. Does nothing for those already fetched."""
 import subprocess
 import sys
 import tomllib
@@ -19,7 +19,7 @@ def fetched(c):
 
 
 def files(c):
-    """リンクを除いた .rs ファイル（パス順）。"""
+    """.rs files, excluding symlinks, in path order."""
     base = ROOT / c["name"]
     return sorted(p for top in c["paths"] for p in (base / top).rglob("*.rs")
                   if p.is_file() and not p.is_symlink())
@@ -36,7 +36,7 @@ def fetch(c):
     git("init", "-q")
     git("sparse-checkout", "set", "--no-cone", *(f"/{p}/" for p in c["paths"]))
     git("fetch", "-q", "--depth", "1", "--filter=blob:none", c["repo"], c["commit"])
-    # blob の遅延取得のために origin が要る
+    # lazy blob fetching needs an origin
     git("config", "remote.origin.url", c["repo"])
     git("config", "remote.origin.promisor", "true")
     git("config", "remote.origin.partialclonefilter", "blob:none")

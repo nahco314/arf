@@ -1,7 +1,7 @@
 principle = "never-give-up"
-reason = "折れない長い文字列が 1 つあるだけで、rustfmt はクロージャを含む if let 全体（実例では 228 行）の整形を丸ごとやめる。文字列以外は通常どおり整形できる。"
+reason = "One unbreakable long string makes rustfmt give up on the whole `if let` that contains the closure (228 lines in the real case). Everything except the string can be formatted as usual."
 source = "serde_derive/src/internals/attr.rs"
-overflow = true # 折れない要素そのものが幅を超える
+overflow = true # the unbreakable element itself exceeds the width
 
 [witness]
 "failed to read the configuration file: it exists but its contents could not be decoded as UTF-8 text" = "failed to read the configuration file: it exists but its contents could not be"

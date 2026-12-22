@@ -1,9 +1,9 @@
-# parity で見つかった差分の塊の分類。書き方は docs/testing.md の「差分の分類」。
+# Classification of the diff hunks found by parity. See "Classifying differences" in docs/testing.md.
 #
 # [[deviation]]
-# kind = "intended"               # intended（意図した違い）| fix（直すべき違い）
-# principle = "outside-in"        # intended のとき必須。better/principles.toml の名前
-# reason = "……"                    # 必須
-# file = "ripgrep/crates/…"       # 省略するとすべてのファイルに当てはまる
-# rustfmt = """…"""               # 差分の塊の rustfmt 側。正規表現なら rustfmt_re
-# arf = """…"""                   # 差分の塊の arf 側。正規表現なら arf_re
+# kind = "intended"               # intended (deliberate difference) | fix (difference to remove)
+# principle = "outside-in"        # required for intended; a name from better/principles.toml
+# reason = "..."                  # required
+# file = "ripgrep/crates/…"       # omit to apply to every file
+# rustfmt = """…"""               # rustfmt side of the hunk; use rustfmt_re for a regex
+# arf = """…"""                   # arf side of the hunk; use arf_re for a regex

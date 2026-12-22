@@ -1,6 +1,6 @@
 principle = "outside-in"
-reason = "型を次の行へ送れば宣言全体が 2 行に収まる。型引数を開く必要がない。"
-source = "my-fmt の format.rs（test_simple_1）"
+reason = "Moving the type to the next line fits the whole declaration in 2 lines. The generic arguments do not need to be broken."
+source = "format.rs in my-fmt (test_simple_1)"
 
 [config]
 max_width = 30

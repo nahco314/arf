@@ -1,6 +1,6 @@
 principle = "never-give-up"
-reason = "rustfmt は何も整形せずに入力を返す。外側から順に、型を次の行へ送り、次に型引数を開けば 30 桁に収まる。"
-source = "my-fmt の format.rs（test_simple_5）"
+reason = "rustfmt returns the input without formatting anything. Working from the outside in (move the type to the next line, then break the generic arguments) fits it in 30 columns."
+source = "format.rs in my-fmt (test_simple_5)"
 
 [config]
 max_width = 30

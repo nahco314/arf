@@ -1,5 +1,5 @@
 principle = "keep-content"
-reason = "rustfmt はこのコメントを黙って削除する。行コメントなので、型は次の行に置くしかない。"
+reason = "rustfmt silently deletes this comment. It is a line comment, so the type has to go on the next line."
 
 [witness]
 " // in seconds\n        " = " "

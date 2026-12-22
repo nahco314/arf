@@ -1,3 +1,3 @@
 principle = "never-give-up"
-reason = "コメントがあるだけで、rustfmt は二項演算の列を入力のまま出力する。コメントを除いた形は rustfmt の整形結果と同じ。"
+reason = "rustfmt leaves the run of binary operators as written only because of the comment. Without the comment, the result matches rustfmt."
 source = "regex-automata/src/dfa/dense.rs"

@@ -1,6 +1,6 @@
 principle = "never-give-up"
-reason = "折れない長い文字列が 1 つあるだけで、rustfmt はメソッドチェーン全体の整形を丸ごとやめる。文字列以外は通常どおり整形できる。"
-overflow = true # 折れない要素そのものが幅を超える
+reason = "One unbreakable long string makes rustfmt give up on the whole method chain. Everything except the string can be formatted as usual."
+overflow = true # the unbreakable element itself exceeds the width
 
 [witness]
 "failed to read the configuration file: it exists but its contents could not be decoded as UTF-8 text" = "failed to read the configuration file: it exists but its contents could not be decod"

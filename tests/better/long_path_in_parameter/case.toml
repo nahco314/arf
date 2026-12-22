@@ -1,6 +1,6 @@
 principle = "never-give-up"
-reason = "折れない長いパスがあっても、`:` の後の空白は直せる。rustfmt は引数を入力のまま出力する。"
-overflow = true # 折れない要素そのものが幅を超える
+reason = "The space after `:` can be fixed even with an unbreakable long path present. rustfmt leaves the parameters as written."
+overflow = true # the unbreakable element itself exceeds the width
 
 [witness]
 "from_very_long_module_name" = "from_very_long_m"

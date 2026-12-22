@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""rustfmt を arf の CLI 契約（docs/testing.md）に合わせる薄いアダプタ。スイート自体の検証に使う。
+"""Thin adapter that fits rustfmt to arf's CLI contract (docs/cli.md). Used to check the suite itself.
 
-RUSTFMT      使う rustfmt のパス（省略時は PATH の rustfmt）
-ARF_MUTANT   わざと壊す方法。tests/selfcheck.py が、壊れ方ごとに検出されることを確かめる
+RUSTFMT      path of the rustfmt to use (default: rustfmt from PATH)
+ARF_MUTANT   how to break it on purpose. tests/selfcheck.py verifies that each breakage is detected
 """
 import os
 import re

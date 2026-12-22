@@ -1,5 +1,5 @@
-# 外部コーパス。中身はリポジトリに含めず、`tests/corpus.py` がこのコミットを取得する。
-# commit を上げたら tests/run.py oracle も走らせること。
+# External corpora. Their contents are not in this repository; `tests/corpus.py` fetches these commits.
+# After bumping a commit, also run `tests/run.py oracle`.
 
 [[corpus]]
 name = "rustfmt-tests"
@@ -48,4 +48,4 @@ commit = "f7b00e7289dc3bf8fb2674932b902f5429c2246d"
 paths = ["crates"]
 license = "MIT OR Apache-2.0"
 edition = "2024"
-bench_only = true # 大きいのでベンチマーク専用
+bench_only = true # large, so used for benchmarks only

@@ -1,2 +1,2 @@
 principle = "never-give-up"
-reason = "中身がコメントだけの括弧を、rustfmt は入力のまま出力する。中身のある呼び出しやブロックと同じように字下げできる。"
+reason = "rustfmt leaves brackets that contain only a comment as written. They can be indented like calls and blocks with content."

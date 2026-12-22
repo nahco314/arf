@@ -1,7 +1,7 @@
-"""性質テスト用の小さな Rust 字句解析器。
+"""A small Rust lexer for property tests.
 
-整形前後で「何が書いてあるか」が変わっていないことを、arf の実装とは独立に確かめるために使う。
-構文解析はしない。受け付けるのは rustfmt が受け付けるコードだけでよい。
+It checks, independently of arf's implementation, that formatting does not change what is written.
+It does not parse. It only has to accept code that rustfmt accepts.
 """
 import re
 from collections import Counter, namedtuple
@@ -57,7 +57,7 @@ _OPEN = {"(": ")", "[": "]", "{": "}"}
 
 
 def matching(toks, i):
-    """toks[i] の開き括弧に対応する閉じ括弧の添字。"""
+    """Index of the closing bracket that matches the opening one at toks[i]."""
     depth = 0
     for j in range(i, len(toks)):
         if toks[j].kind == "punct":
@@ -71,7 +71,7 @@ def matching(toks, i):
 
 
 def protected(toks):
-    """空白を変えると正当に出力が変わりうるトークン（マクロの中、属性、skip された項目）の添字集合。"""
+    """Indices of tokens where changing whitespace may legitimately change the output (macro bodies, attributes, skipped items)."""
     safe, i, n = set(), 0, len(toks)
 
     def nxt(j):
@@ -94,7 +94,7 @@ def protected(toks):
                 if "rustfmt" in words and "skip" in words or "rustfmt_skip" in words:
                     if inner:
                         return set(range(n))
-                    # 次の項目の終わりまで
+                    # up to the end of the next item
                     k = i
                     while k < n:
                         x = toks[k].text if toks[k].kind == "punct" else ""
@@ -136,10 +136,10 @@ def protected(toks):
 
 
 def perturb(src):
-    """改行位置とコメントに触れずに、行頭と行内の空白だけを増やす。
+    """Add spaces at line starts and inside lines without touching line breaks or comments.
 
-    整形器が本当に整形していれば結果は変わらない。変わった場所は、元の文字列をそのまま
-    出力した（整形を諦めた）場所である。
+    If the formatter really formats, the result does not change. Where it does change, the formatter
+    printed the original text (it gave up).
     """
     toks = tokenize(src)
     safe = protected(toks)
@@ -156,7 +156,7 @@ def perturb(src):
 
 
 def squash(src):
-    """コメントと空行に接していない改行を取り除き、手で整形していないコードに近づける。"""
+    """Remove newlines not adjacent to comments or blank lines, to get closer to code nobody formatted by hand."""
     toks = tokenize(src)
     safe = protected(toks)
     out, pos = [], 0
@@ -174,21 +174,21 @@ def squash(src):
     return "".join(out)
 
 
-# rustfmt の規則が足し引きしてよい記号。残りのトークンは順序も含めて保存されなければならない。
+# Symbols that rustfmt's rules may add or remove. All other tokens must be preserved, in order.
 _VOLATILE = {",", ";", "{", "}", "(", ")", "|"}
 
 
 def _comment_words(text):
-    """コメントの飾り（//, /*, 行頭の *）と空白を除いた中身。"""
+    """Comment content without its decoration (//, /*, leading *) and whitespace."""
     text = re.sub(r"^\s*(?://[/!]?|/\*[*!]?|\*(?!/))|\*/\s*$", " ", text, flags=re.M)
     return "".join(text.split())
 
 
 def _drop_empty(code):
-    """rustfmt の規則が取り除く、中身のない for<>、<>、where を除き、vec! の括弧を揃える。"""
+    """Drop the empty for<>, <> and where that rustfmt's rules remove, and normalize the brackets of vec!."""
     out = []
     code = list(code)
-    for i in range(len(code) - 2):  # vec!(…) は vec![…] になる
+    for i in range(len(code) - 2):  # vec!(…) becomes vec![…]
         if code[i].text == "vec" and code[i + 1].text == "!" and code[i + 2].text in "({":
             end = matching(code, i + 2)
             code[i + 2], code[end] = code[i + 2]._replace(text="["), code[end]._replace(text="]")
@@ -206,7 +206,7 @@ def _drop_empty(code):
 
 
 def signature(src):
-    """(コード列, 並べ替えや統合のある use/mod/extern crate に現れる語の集合, コメントの多重集合)"""
+    """(code tokens, set of words in use/mod/extern crate, which may be reordered or merged, multiset of comments)"""
     toks = tokenize(src)
     comments = Counter(filter(None, (_comment_words(t.text) for t in toks if t.kind == "comment")))
     code = _drop_empty([t for t in toks if t.kind != "comment"])
@@ -219,16 +219,16 @@ def signature(src):
                     not (code[j].text == "{" and t.text != "use"):
                 j += 1
             if j < len(code) and code[j].text == ";":
-                if [x.text for x in code[j - 2:j]] != ["{", "}"]:  # use a::{}; は削除される
+                if [x.text for x in code[j - 2:j]] != ["{", "}"]:  # use a::{}; is removed
                     movable.update(x.text for x in code[i:j] if x.text not in _VOLATILE and x.text != "::")
                 i = j + 1
                 continue
         if t.text == "extern" and i + 1 < len(code) and code[i + 1].text == '"C"':
-            seq.append("extern")  # extern fn と extern "C" fn は同じ
+            seq.append("extern")  # extern fn and extern "C" fn are the same
             i += 2
             continue
         if t.text == "#" and i + 2 < len(code) and code[i + 1].text == "[" and code[i + 2].text == "derive":
-            i += 3  # 連続する derive は統合される
+            i += 3  # consecutive derives are merged
             while code[i].text != "]":
                 if code[i].text not in _VOLATILE:
                     seq.append(code[i].text)
@@ -236,10 +236,10 @@ def signature(src):
             i += 1
             continue
         if t.kind == "str":
-            # 文字列の継続行（\ + 改行）の字下げは意味を持たない
+            # indentation after a string continuation (\ + newline) is not significant
             seq.append(re.sub(r"\\\n\s*", "", t.text) if "r" not in t.text[:2] else t.text)
         elif t.text not in _VOLATILE:
-            # 記号は 1 文字ずつ、t.0.0 は 0 . 0 に揃える
+            # split punctuation into characters, and normalize t.0.0 to 0 . 0
             split = t.text if t.kind == "punct" else t.text.replace(".", " . ").split() \
                 if i and code[i - 1].text == "." else [t.text]
             seq.extend(split)
@@ -248,26 +248,26 @@ def signature(src):
 
 
 def lost_content(before, after):
-    """before から after への整形で失われた・変わった内容の説明。なければ None。"""
+    """Describe the content lost or changed by formatting `before` into `after`, or None."""
     try:
         a, b = signature(before), signature(after)
     except (ValueError, IndexError) as e:
-        return f"出力を字句解析できません: {e}"
+        return f"the output cannot be lexed: {e}"
     if a[2] != b[2]:
         gone, new = list((a[2] - b[2])), list((b[2] - a[2]))
-        # 折り返しなどで分割・結合されただけなら許す
+        # splitting or joining, e.g. by wrapping, is allowed
         if sorted("".join(a[2].elements())) != sorted("".join(b[2].elements())):
-            return f"コメントが変わりました: 消えた={gone[:3]} 増えた={new[:3]}"
+            return f"comments changed: removed={gone[:3]} added={new[:3]}"
     if a[1] != b[1]:
-        return f"use/mod/extern crate が変わりました: 消えた={list(a[1]-b[1])[:5]} 増えた={list(b[1]-a[1])[:5]}"
+        return f"use/mod/extern crate changed: removed={list(a[1]-b[1])[:5]} added={list(b[1]-a[1])[:5]}"
     if a[0] != b[0]:
         k = next((k for k, (x, y) in enumerate(zip(a[0], b[0])) if x != y), min(len(a[0]), len(b[0])))
-        return f"トークン列が変わりました: {' '.join(a[0][max(0,k-4):k+5])!r} → {' '.join(b[0][max(0,k-4):k+5])!r}"
+        return f"tokens changed: {' '.join(a[0][max(0,k-4):k+5])!r} → {' '.join(b[0][max(0,k-4):k+5])!r}"
     return None
 
 
 def items(src):
-    """最上位の項目ごとに (正規化したトークン列, 元の文字列) を返す。部門間の矛盾検査に使う。"""
+    """Yield (normalized tokens, original text) per top-level item. Used to find contradictions between divisions."""
     toks = [t for t in tokenize(src)]
     i, start = 0, 0
     while i < len(toks):

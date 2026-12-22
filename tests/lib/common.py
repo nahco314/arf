@@ -1,4 +1,4 @@
-"""ケースの読み込み、対象と基準 rustfmt の起動、差分の取り扱い。"""
+"""Loading cases, running the binary under test and the reference rustfmt, and handling diffs."""
 import difflib
 import hashlib
 import json
@@ -35,7 +35,7 @@ def find_rustfmt():
             return None
     version = subprocess.run([path, "--version"], capture_output=True, text=True).stdout
     if not version.startswith(RUSTFMT_VERSION):
-        sys.exit(f"基準は {RUSTFMT_VERSION} です。{path} は {version.strip()} でした。")
+        sys.exit(f"The reference is {RUSTFMT_VERSION}, but {path} is {version.strip()}.")
     return path
 
 
@@ -50,12 +50,12 @@ def _run(cmd, src):
     try:
         p = subprocess.run(cmd, input=src.encode(), capture_output=True, timeout=TIMEOUT, cwd=_neutral_dir())
     except subprocess.TimeoutExpired:
-        return Result(-1, "", f"{TIMEOUT} 秒でタイムアウト")
+        return Result(-1, "", f"timed out after {TIMEOUT} s")
     return Result(p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace"))
 
 
 def _neutral_dir():
-    d = CACHE / "empty"  # rustfmt.toml を拾わないための空ディレクトリ
+    d = CACHE / "empty"  # empty directory, so that no rustfmt.toml is picked up
     d.mkdir(parents=True, exist_ok=True)
     if not (d / "rustfmt.toml").exists():
         (d / "rustfmt.toml").touch()
@@ -81,12 +81,12 @@ def run_rustfmt(rustfmt, src, cfg):
 
 @dataclass
 class Case:
-    """parity / safety の 1 件。expected などは基準 rustfmt から求めるか、コミット済みの .out から読む。
+    """One parity / safety case. `expected` and friends come from the reference rustfmt or from a committed .out file.
 
-    kind: formatted  実在コードを rustfmt で整形したもの（parity の主指標）
-          messy      実在コードの改行を崩したもの（parity の参考指標）
-          original   実在コードそのもの（safety だけ）
-          small      手書きのケースと rustfmt 自身のテスト（回帰検知）
+    kind: formatted  real code formatted by rustfmt (main parity metric)
+          messy      real code with its line breaks removed (secondary parity metric)
+          original   real code as is (safety only)
+          small      hand-written cases and rustfmt's own tests (regression detection)
     """
     group: str
     name: str
@@ -94,8 +94,8 @@ class Case:
     src: str
     cfg: dict
     expected: str = None
-    regions: list = field(default_factory=list)  # rustfmt が整形を諦めた・冪等でない行範囲 [lo, hi)
-    status: str = "ok"  # ok | rejected（rustfmt が受理しない） | lossy（rustfmt が内容を失う）
+    regions: list = field(default_factory=list)  # line ranges [lo, hi) where rustfmt gave up or is not idempotent
+    status: str = "ok"  # ok | rejected (rustfmt does not accept it) | lossy (rustfmt loses content)
     loss: str = None
 
 
@@ -109,7 +109,7 @@ def committed_cases():
 
 
 def header_config(src):
-    """先頭などにある `// rustfmt-key: value` を読む。(設定, arf の契約にないキー)"""
+    """Read `// rustfmt-key: value` lines (usually at the top). Returns (config, keys outside arf's contract)."""
     cfg, other = {}, set()
     for k, v in re.findall(r"^\s*// rustfmt-([a-z_]+): *(.*?)\s*$", src, re.M):
         if k in CONFIG_KEYS:
@@ -120,33 +120,33 @@ def header_config(src):
 
 
 def corpus_sources(stats):
-    """(コーパス, 名前, 内容, 設定)"""
+    """(corpus, name, source, config)"""
     for c in corpus.CORPORA:
         if c.get("bench_only"):
             continue
         if not corpus.fetched(c):
-            stats["未取得のコーパス"] += 1
+            stats["corpora not fetched"] += 1
             continue
         for f in corpus.files(c):
             try:
                 src = f.read_bytes().decode()
                 rustlex.squash(src)
             except (UnicodeDecodeError, ValueError, IndexError):
-                stats["対象外: 字句解析できない"] += 1
+                stats["skipped: cannot be lexed"] += 1
                 continue
             if "\r" in src:
-                stats["対象外: CR を含む（改行の扱いは cli 部門で見る）"] += 1
+                stats["skipped: contains CR (newline handling is covered by the cli division)"] += 1
                 continue
             cfg, other = header_config(src) if c["name"] == "rustfmt-tests" else ({}, set())
             if other:
-                stats["対象外: 契約にない設定を使う"] += 1
+                stats["skipped: uses settings outside the contract"] += 1
                 continue
             rel = f.relative_to(corpus.ROOT / c["name"])
             yield c, f"{c['name']}/{rel}", src, {"edition": c["edition"], **cfg}
 
 
 def corpus_cases(rustfmt, stats, source):
-    """1 つのファイルから作るケース。rustfmt に問い合わせるので並列に呼ぶこと。"""
+    """Cases made from one file. It queries rustfmt, so call it in parallel."""
     c, name, src, cfg = source
     group, messy = c["name"], rustlex.squash(src)
     if group == "rustfmt-tests":
@@ -155,18 +155,18 @@ def corpus_cases(rustfmt, stats, source):
     else:
         original = consult_oracle(rustfmt, Case(group, name, "original", src, cfg))
         if original.status == "rejected":
-            stats["対象外: rustfmt が受理しない"] += 1
+            stats["skipped: rejected by rustfmt"] += 1
             return []
         cases = [Case(group, name, "formatted", original.expected, cfg), Case(group, name + "#messy", "messy", messy, cfg)]
         if src != original.expected:
             cases.append(original)
     kept = [consult_oracle(rustfmt, x) for x in cases]
-    stats["対象外: rustfmt が受理しない"] += sum(x.status == "rejected" for x in kept)
+    stats["skipped: rejected by rustfmt"] += sum(x.status == "rejected" for x in kept)
     return [x for x in kept if x.status != "rejected"]
 
 
 def consult_oracle(rustfmt, case):
-    """基準 rustfmt で期待値を求め、諦めた箇所を割り出す。結果はキャッシュする。"""
+    """Get the expected output from the reference rustfmt and locate where it gave up. The result is cached."""
     algo = hashlib.sha256((TESTS / "lib/rustlex.py").read_bytes()
                           + Path(__file__).read_bytes()).hexdigest()
     key = hashlib.sha256(repr((RUSTFMT_VERSION, algo, sorted(case.cfg.items()), case.src)).encode()).hexdigest()
@@ -186,7 +186,7 @@ def consult_oracle(rustfmt, case):
 
 def _consult(rustfmt, case):
     r = run_rustfmt(rustfmt, case.src, case.cfg)
-    # stdin では、整形しきれなかった箇所があると 1 で終わることがあるが、出力は得られる
+    # on stdin, rustfmt may exit with 1 when it could not format something, but it still prints the output
     if r.code or (case.src.strip() and not r.out):
         return {"status": "rejected", "expected": None, "regions": [], "loss": None}
     expected, regions = r.out, []
@@ -208,7 +208,7 @@ def merge(regions, slack=2):
 
 
 def hunks(a, b):
-    """行単位の差分 [(a_lo, a_hi, b_lo, b_hi)]。"""
+    """Line-based diff hunks [(a_lo, a_hi, b_lo, b_hi)]."""
     if a == b:
         return []
     a, b = a.splitlines(True), b.splitlines(True)
@@ -222,8 +222,8 @@ def excused(hunk, regions):
 
 
 def show_diff(expected, actual, limit=30):
-    lines = list(difflib.unified_diff(expected.splitlines(), actual.splitlines(), "期待", "実際", lineterm="", n=2))
-    more = [f"… ほか {len(lines) - limit} 行"] if len(lines) > limit else []
+    lines = list(difflib.unified_diff(expected.splitlines(), actual.splitlines(), "expected", "actual", lineterm="", n=2))
+    more = [f"… {len(lines) - limit} more lines"] if len(lines) > limit else []
     return "\n".join(lines[:limit] + more)
 
 
@@ -248,17 +248,17 @@ def principles():
     return tomllib.loads((TESTS / "better" / "principles.toml").read_text())
 
 
-KINDS = {"intended": "意図した違い", "fix": "直すべき違い", None: "未分類"}
+KINDS = {"intended": "intended", "fix": "to fix", None: "unclassified"}
 
 
 def registry(path=None):
-    """登録済みの違い。上から順に、最初に当てはまったものを使う。"""
+    """Registered differences. The first entry that matches, from the top, is used."""
     path = Path(path) if path else TESTS / "parity" / "deviations.toml"
     return tomllib.loads(path.read_text()).get("deviation", [])
 
 
 def classify(devs, name, want, have):
-    """差分の塊に当てはまる登録の添字。なければ None。字下げの深さは無視する。"""
+    """Index of the entry matching a diff hunk, or None. Indentation depth is ignored."""
     want, have = textwrap.dedent(want).strip("\n"), textwrap.dedent(have).strip("\n")
     for i, d in enumerate(devs):
         if "file" in d and d["file"] != name:
@@ -273,5 +273,5 @@ def resolve_arf(value):
     value = value or os.environ.get("ARF") or "arf"
     found = shutil.which(value)
     if not found:
-        sys.exit(f"対象のバイナリが見つかりません: {value}（--arf か環境変数 ARF で指定してください）")
+        sys.exit(f"binary under test not found: {value} (pass --arf or set ARF)")
     return [str(Path(found).resolve())]

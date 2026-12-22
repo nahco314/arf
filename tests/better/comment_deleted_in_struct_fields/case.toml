@@ -1,5 +1,5 @@
 principle = "keep-content"
-reason = "rustfmt はこのコメントを黙って削除する。"
+reason = "rustfmt silently deletes this comment."
 
 [witness]
 " /* bytes */" = ""

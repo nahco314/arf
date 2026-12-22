@@ -1,2 +1,2 @@
-# parity の合格下限。rustfmt 整形済みの実在コードを入力したときの、生の行一致率（%）。
+# Lower bound for parity: the raw line match rate (%) on real code already formatted by rustfmt.
 min_line_match = 99.8

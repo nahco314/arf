@@ -1,17 +1,17 @@
-# better 部門の判断基準。上ほど強い。各ケースは case.toml の principle でどれか 1 つに紐付く。
-# ここにない理由で rustfmt と違う結果を期待値にしてはいけない。
+# Criteria for the `better` division, strongest first. Every case names one of them as `principle` in case.toml.
+# No expected output may differ from rustfmt for a reason that is not listed here.
 
 [keep-content]
-rule = "コメントもトークンも、消さず、動かして意味を変えない。"
+rule = "Never delete a comment or a token, and never move one so that its meaning changes."
 
 [never-give-up]
-rule = "構文として正しいコードは必ず整形する。整形できない部分があっても、その周りは整形する。結果は入力の空白に左右されない。"
+rule = "Always format syntactically valid code. If one part cannot be formatted, format everything around it. The result does not depend on the whitespace of the input."
 
 [fit-width]
-rule = "max_width に収まる配置があるなら、はみ出す配置を選ばない。"
+rule = "If a layout fits within max_width, never choose one that overflows."
 
 [comments-stay-inline]
-rule = "行内のブロックコメントを足しても、幅に収まる限り、足す前と同じ場所で折る。"
+rule = "Adding an inline block comment does not move the line breaks, as long as the line still fits."
 
 [outside-in]
-rule = "収まらないときは、構文の外側から順に割る。外側を割って収まるなら、内側（型引数や引数リスト）は開かない。"
+rule = "When code does not fit, break it from the outermost syntax inwards. If breaking the outer level is enough, leave the inner one (generic arguments, parameter lists) on one line."
