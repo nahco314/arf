@@ -1,0 +1,80 @@
+# Builds the binaries and publishes a GitHub Release when a tag like v0.1.0 is pushed.
+# Started by hand, it builds and checks everything but publishes nothing.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          # The musl targets bring their own C runtime, so the linker of Rust is enough for both.
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, rustflags: -Clinker=rust-lld }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, rustflags: -Clinker=rust-lld }
+          # Without this, arf.exe needs the Visual C++ runtime to be installed.
+          - { target: aarch64-pc-windows-msvc, os: windows-latest, rustflags: -Ctarget-feature=+crt-static }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, rustflags: -Ctarget-feature=+crt-static }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      RUSTFLAGS: ${{ matrix.rustflags }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check that the tag matches Cargo.toml
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup toolchain install stable --profile minimal -t "$TARGET"
+      - run: cargo +stable build --release --locked --target "$TARGET"
+      - name: Pack
+        run: |
+          mkdir dist
+          cd "target/$TARGET/release"
+          case $TARGET in
+            *windows*) 7z a "$GITHUB_WORKSPACE/dist/arf-$TARGET.zip" arf.exe cargo-arf.exe ;;
+            *) tar -czf "$GITHUB_WORKSPACE/dist/arf-$TARGET.tar.gz" arf cargo-arf ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arf-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: site/latest/download
+          merge-multiple: true
+      - name: Add the checksums and the installers
+        run: |
+          cd site/latest/download
+          sha256sum arf-* > SHA256SUMS
+          cp "$GITHUB_WORKSPACE"/install.sh "$GITHUB_WORKSPACE"/install.ps1 .
+      - name: Install from these files
+        run: |
+          python3 -m http.server --directory site 8000 &
+          sleep 2
+          curl -fsSL http://localhost:8000/latest/download/install.sh |
+            ARF_DOWNLOAD_BASE=http://localhost:8000 ARF_INSTALL_DIR="$PWD/bin" sh
+          bin/arf format --check src
+      - name: Publish
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes site/latest/download/*

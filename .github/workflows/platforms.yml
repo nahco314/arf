@@ -1,0 +1,36 @@
+# The checks of ci.yml that depend on the operating system, on macOS and Windows.
+name: Platforms
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -D warnings
+  # The test runner prints more than the default encoding of Windows can represent.
+  PYTHONUTF8: 1
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The tests compare bytes, so line endings must stay as they are.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable build --release --locked
+      - run: cargo +stable test --locked
+      - run: python tests/run.py --arf target/release/arf --no-corpus
