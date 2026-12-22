@@ -220,7 +220,7 @@
     "times": [],
     "rss": 0,
     "output_lines": 0,
-    "error": "10.0 秒で打ち切り"
+    "error": "timed out after 10.0 s"
    }
   },
   "long_binary": {

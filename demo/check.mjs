@@ -1,4 +1,4 @@
-// wasm 版の動作確認。`node demo/check.mjs`
+// Smoke test for the wasm build: `node demo/check.mjs`
 import assert from "node:assert";
 import { readFileSync } from "node:fs";
 
@@ -16,7 +16,7 @@ function format(config, src) {
 }
 assert.deepEqual(format("", "fn main(){let x=1;foo(x,2)}"), [0, "fn main() {\n    let x = 1;\n    foo(x, 2)\n}\n"]);
 assert.equal(format("", "fn main({")[0], 1);
-// 深すぎる入れ子は、落ちずに誤りとして返す
+// nesting that is too deep is returned as an error instead of crashing
 const deep = "fn f() { " + "g(".repeat(10000) + ")".repeat(10000) + " }";
 assert.equal(format("", deep)[0], 1);
 console.log("ok");

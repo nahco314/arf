@@ -25,7 +25,7 @@ jobs:
       - run: cargo +stable test --locked
       - run: tests/corpus.py
       - run: tests/run.py --arf target/release/arf
-      - name: arf 自身のコード
+      - name: arf formats its own code
         run: target/release/arf format --check src demo/src examples
 
   msrv:

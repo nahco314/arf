@@ -1,5 +1,5 @@
 #!/bin/sh
-# wasm を作って demo/public に置く
+# Build the wasm module and put it in demo/public
 set -e
 cd "$(dirname "$0")/.."
 RUSTFLAGS="-C link-arg=-zstack-size=16777216 -C target-feature=+simd128,+bulk-memory" \

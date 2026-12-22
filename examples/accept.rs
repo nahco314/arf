@@ -1,4 +1,4 @@
-//! 開発用: 渡したファイルを字句解析・構文解析し、受理率と速度を出す。
+//! Development tool: lexes and parses the given files and reports how many are accepted and how fast.
 use std::time::Instant;
 fn main() {
     let (mut ok, mut bad, mut bytes) = (0, 0, 0usize);

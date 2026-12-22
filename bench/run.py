@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""arf と rustfmt の実行時間とピークメモリを測る。説明は docs/testing.md。
+"""Measure the run time and peak memory of arf and rustfmt. See docs/testing.md.
 
-  bench/run.py --arf ./arf                両方を交互に測って比べる
-  bench/run.py --only rustfmt             基準だけ測る
-  bench/run.py --arf ./arf startup huge   種目を選ぶ
+  bench/run.py --arf ./arf                measure both, alternating, and compare
+  bench/run.py --only rustfmt             measure the reference only
+  bench/run.py --arf ./arf startup huge   selected workloads
 """
 import argparse
 import json
@@ -27,18 +27,18 @@ DATA = HERE / ".cache"
 EDITION = "2024"
 
 
-# --- 入力 --------------------------------------------------------------------------
+# --- inputs ------------------------------------------------------------------------
 
 def analyzer_files():
-    """単独で整形できる rust-analyzer のファイル（rustfmt は `mod x;` の先を読みに行くため除く）。"""
+    """rust-analyzer files that can be formatted alone (rustfmt follows `mod x;`, so those files are excluded)."""
     c = next(c for c in corpus.CORPORA if c["name"] == "rust-analyzer")
     if not corpus.fetched(c):
-        sys.exit("先に tests/corpus.py を実行してください")
+        sys.exit("run tests/corpus.py first")
     for f in corpus.files(c):
         src = f.read_text()
         try:
             toks = [t.text for t in rustlex.tokenize(src) if t.kind != "comment"]
-        except ValueError:  # 構文エラーのテスト用ファイル
+        except ValueError:  # test files with syntax errors
             continue
         if not any(a == "mod" and c == ";" for a, c in zip(toks, toks[2:])):
             yield src
@@ -49,12 +49,12 @@ def nest(open_, core, close, depth):
 
 
 def generate(rustfmt):
-    """全種目の入力を bench/.cache に作る。中身は毎回同じになる。"""
+    """Create the inputs of all workloads in bench/.cache. The contents are the same every time."""
     fmt = lambda s: common.run_rustfmt(rustfmt, s, {"edition": EDITION})  # noqa: E731
     good = []
     for src in analyzer_files():
         r, messy = fmt(src), rustlex.squash(src)
-        # 整形結果が安定していて、崩しても受理されるものだけを使う
+        # use only files whose formatted result is stable and that are accepted with line breaks removed
         if r.code == 0 and fmt(r.out).out == r.out and fmt(messy).code == 0:
             good.append((src, r.out, messy))
     good.sort(key=lambda x: len(x[0]))
@@ -101,30 +101,30 @@ def stamp():
     return json.dumps([Path(__file__).read_text(), (HERE.parent / "tests/corpus.toml").read_text()])
 
 
-# 種目: (説明, 回数, --check か)
+# workload: (description, runs, use --check)
 WORKLOADS = {
-    "startup": ("`fn main() { return; }` だけの 1 ファイル。起動コスト", 30, False),
-    "typical": ("約 500 行の実在ファイル 1 つ", 20, False),
-    "huge": ("約 10 万行の 1 ファイル", 3, False),
-    "many_check": ("整形済みの多数のファイルを --check", 3, True),
-    "many_write": ("改行を崩した多数のファイルを書き換え", 3, False),
-    "nested_blocks": ("if を 20 段", 5, False),
-    "nested_calls": ("関数呼び出しを 12 段", 5, False),
-    "nested_closures": ("クロージャ付きメソッドを 10 段", 5, False),
-    "nested_generics": ("型引数を 24 段", 5, False),
-    "nested_matches": ("match を 10 段", 5, False),
-    "deep_blocks": ("if を 500 段。スタックの耐性", 5, False),
-    "deep_calls": ("関数呼び出しを 500 段。スタックの耐性", 5, False),
-    "long_binary": ("5,000 項の足し算", 5, False),
-    "long_chain": ("2,000 個のメソッドチェーン", 5, False),
-    "long_array": ("5 万要素の配列", 5, False),
+    "startup": ("one file with only `fn main() { return; }`: startup cost", 30, False),
+    "typical": ("one real file of about 500 lines", 20, False),
+    "huge": ("one file of about 100,000 lines", 3, False),
+    "many_check": ("--check on many formatted files", 3, True),
+    "many_write": ("rewrite many files with line breaks removed", 3, False),
+    "nested_blocks": ("if, 20 levels deep", 5, False),
+    "nested_calls": ("function calls, 12 levels deep", 5, False),
+    "nested_closures": ("methods with closures, 10 levels deep", 5, False),
+    "nested_generics": ("generic arguments, 24 levels deep", 5, False),
+    "nested_matches": ("match, 10 levels deep", 5, False),
+    "deep_blocks": ("if, 500 levels deep: stack safety", 5, False),
+    "deep_calls": ("function calls, 500 levels deep: stack safety", 5, False),
+    "long_binary": ("addition with 5,000 terms", 5, False),
+    "long_chain": ("method chain of 2,000 calls", 5, False),
+    "long_array": ("array of 50,000 elements", 5, False),
 }
 
 
-# --- 計測 --------------------------------------------------------------------------
+# --- measurement ------------------------------------------------------------------------
 
 def measure(cmd, cwd, timeout):
-    """(秒, ピークメモリのバイト数, 終了コード)。時間切れなら秒は None。"""
+    """(seconds, peak memory in bytes, exit code). Seconds is None on timeout."""
     null = os.open(os.devnull, os.O_RDWR)
     start = time.perf_counter()
     pid = os.fork()
@@ -160,7 +160,7 @@ def bench(tools, name, timeout, scale):
     results = {t: {"times": [], "rss": 0, "output_lines": 0, "error": None} for t in tools}
     work = DATA / "work"
     for _ in range(runs):
-        for tool, path in tools.items():  # 交互に測り、マシンの負荷の変動を均す
+        for tool, path in tools.items():  # alternate to even out changes in machine load
             r = results[tool]
             if r["error"]:
                 continue
@@ -168,10 +168,10 @@ def bench(tools, name, timeout, scale):
             shutil.copytree(DATA / name, work)
             seconds, rss, code = measure(command(tool, path, name, check), work, timeout)
             if seconds is None:
-                r["error"] = f"{timeout} 秒で打ち切り"
-            # rustfmt の出力と違うファイルがあれば 1 になる。仕事の量は変わらない
+                r["error"] = f"timed out after {timeout} s"
+            # 1 if a file differs from rustfmt's output; the amount of work is the same
             elif code and not (check and code == 1):
-                r["error"] = f"終了コード {code}"
+                r["error"] = f"exit code {code}"
             else:
                 r["times"].append(seconds)
                 r["rss"] = max(r["rss"], rss)
@@ -181,27 +181,27 @@ def bench(tools, name, timeout, scale):
 
 
 def ms(r):
-    return r["error"] or f"{statistics.median(r['times']) * 1000:.1f} ms (最小 {min(r['times']) * 1000:.1f})"
+    return r["error"] or f"{statistics.median(r['times']) * 1000:.1f} ms (min {min(r['times']) * 1000:.1f})"
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("workloads", nargs="*", metavar="種目", help=" ".join(WORKLOADS))
-    ap.add_argument("--arf", help="対象のバイナリ（省略時は環境変数 ARF、PATH の arf の順）")
+    ap.add_argument("workloads", nargs="*", metavar="WORKLOAD", help=" ".join(WORKLOADS))
+    ap.add_argument("--arf", help="binary under test (default: $ARF, then arf from PATH)")
     ap.add_argument("--only", choices=["arf", "rustfmt"])
     ap.add_argument("--timeout", type=float, default=30)
-    ap.add_argument("--scale", type=float, default=1, help="繰り返し回数の倍率")
-    ap.add_argument("--save", metavar="FILE", help="結果を JSON で保存する")
+    ap.add_argument("--scale", type=float, default=1, help="multiplier for the number of runs")
+    ap.add_argument("--save", metavar="FILE", help="save the results as JSON")
     args = ap.parse_args()
     names = args.workloads or list(WORKLOADS)
     if bad := set(names) - WORKLOADS.keys():
-        ap.error(f"不明な種目: {bad}")
+        ap.error(f"unknown workload: {bad}")
 
     rustfmt = common.find_rustfmt()
     if not rustfmt:
-        sys.exit(f"基準の rustfmt（Rust {common.RUST_VERSION}）が要ります")
+        sys.exit(f"the reference rustfmt (Rust {common.RUST_VERSION}) is required")
     if not (DATA / "ready").exists() or (DATA / "ready").read_text() != stamp():
-        print("入力を生成しています…", file=sys.stderr)
+        print("generating inputs…", file=sys.stderr)
         shutil.rmtree(DATA, ignore_errors=True)
         generate(rustfmt)
     tools = {}
@@ -215,14 +215,14 @@ def main():
     for name in names:
         files = list((DATA / name).glob("*.rs"))
         n = sum(f.read_bytes().count(b"\n") for f in files)
-        print(f"{name}: {WORKLOADS[name][0]}（{len(files)} ファイル、{n:,} 行、"
-              f"{sum(f.stat().st_size for f in files) / 1024:,.0f} KiB）")
+        print(f"{name}: {WORKLOADS[name][0]} ({len(files)} files, {n:,} lines, "
+              f"{sum(f.stat().st_size for f in files) / 1024:,.0f} KiB)")
         results = bench(tools, name, args.timeout, args.scale)
         for tool, r in results.items():
-            print(f"  {tool:8} {ms(r):34} ピーク {r['rss'] / 2**20:.1f} MiB、出力 {r['output_lines']:,} 行")
+            print(f"  {tool:8} {ms(r):34} peak {r['rss'] / 2**20:.1f} MiB, output {r['output_lines']:,} lines")
         if len(results) == 2 and not any(r["error"] for r in results.values()):
             a, b = (statistics.median(results[t]["times"]) for t in ("arf", "rustfmt"))
-            print(f"  arf は rustfmt の {b / a:.2f} 倍の速さ")
+            print(f"  arf is {b / a:.2f}x as fast as rustfmt")
         out["workloads"][name] = {"files": len(files), "lines": n, **results}
     if args.save:
         Path(args.save).write_text(json.dumps(out, indent=1, ensure_ascii=False) + "\n")
