@@ -9,7 +9,7 @@
 
 <br><br>
 
-**The Rust formatter that never gives up.**
+**A fast, drop-in alternative Rust formatter.**
 
 `rustfmt`'s style in O(n) time — 48× faster, zero dependencies, and your comments survive.
 
