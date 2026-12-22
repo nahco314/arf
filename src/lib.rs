@@ -76,6 +76,10 @@ impl Formatter {
         if !fmt::build(src, t, &self.tree, config, &mut self.scratch) {
             return Ok(false);
         }
+        // Nothing can be broken if nothing changed.
+        if !src.is_empty() && self.scratch.printed.text == src {
+            return Ok(true);
+        }
         verify::check(src, t, &self.scratch.printed, &self.scratch.reordered)?;
         let head = src[..t.prologue as usize].trim_end();
         let out = &mut self.scratch.printed.text;
