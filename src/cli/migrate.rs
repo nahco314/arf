@@ -129,19 +129,18 @@ fn count_changes() -> Result<(), String> {
     let total = jobs.len();
     let [files, lines, changed, failed] = [const { AtomicUsize::new(0) }; 4];
     format::parallel(jobs, |job| {
-        match format::read(job) {
-            Ok((old, new)) => {
-                let old = String::from_utf8_lossy(&old);
-                lines.fetch_add(old.lines().count(), Relaxed);
-                if old != new {
-                    files.fetch_add(1, Relaxed);
-                    changed.fetch_add(changed_lines(&old, &new), Relaxed);
-                }
+        let r = format::read(job, |old, new| {
+            let old = String::from_utf8_lossy(old);
+            let new = String::from_utf8_lossy(new);
+            lines.fetch_add(old.lines().count(), Relaxed);
+            if old != new {
+                files.fetch_add(1, Relaxed);
+                changed.fetch_add(changed_lines(&old, &new), Relaxed);
             }
-            Err(e) => {
-                eprintln!("{e}");
-                failed.fetch_add(1, Relaxed);
-            }
+        });
+        if let Err(e) = r {
+            eprintln!("{e}");
+            failed.fetch_add(1, Relaxed);
         }
         0
     });

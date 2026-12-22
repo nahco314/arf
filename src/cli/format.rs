@@ -1,6 +1,8 @@
 //! Finding the configuration of each file, and formatting many files at once.
 
+use arf::Formatter;
 use arf::config::{self, Config, Edition, Options};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{Read, Write};
@@ -196,7 +198,12 @@ pub fn parallel(mut jobs: Vec<Job>, f: impl Fn(&Job) -> u8 + Sync) -> u8 {
 }
 
 /// Formats the contents of a file. Errors have the form `path:line:column: message`.
-fn format_bytes(name: &str, bytes: &[u8], config: &Config) -> Result<String, String> {
+fn format_bytes<'f>(
+    f: &'f mut Formatter,
+    name: &str,
+    bytes: &[u8],
+    config: &Config,
+) -> Result<&'f str, String> {
     let at = |offset: usize, msg: &str| {
         let head = &bytes[..offset.min(bytes.len())];
         let line = head.iter().filter(|&&b| b == b'\n').count() + 1;
@@ -206,34 +213,45 @@ fn format_bytes(name: &str, bytes: &[u8], config: &Config) -> Result<String, Str
     };
     let src = std::str::from_utf8(bytes).map_err(|e| at(e.valid_up_to(), "invalid UTF-8"))?;
     let bom = if src.starts_with('\u{feff}') { 3 } else { 0 };
-    arf::format(&src[bom..], config).map_err(|e| at(e.offset as usize + bom, &e.msg))
+    f.format(&src[bom..], config)
+        .map_err(|e| at(e.offset as usize + bom, &e.msg))
 }
 
-/// The contents of the file before and after formatting.
-pub fn read(job: &Job) -> Result<(Vec<u8>, String), String> {
-    let name = job.path.display().to_string();
-    let bytes = std::fs::read(&job.path).map_err(|e| format!("{name}: {e}"))?;
-    let out = format_bytes(&name, &bytes, &job.config)?;
-    Ok((bytes, out))
+thread_local! {
+    /// Memory kept from one file to the next.
+    static BUFFERS: RefCell<(Vec<u8>, Formatter)> = RefCell::default();
+}
+
+/// Calls `f` with the contents of the file before and after formatting.
+pub fn read<R>(job: &Job, f: impl FnOnce(&[u8], &[u8]) -> R) -> Result<R, String> {
+    BUFFERS.with_borrow_mut(|(bytes, formatter)| {
+        let name = job.path.display().to_string();
+        bytes.clear();
+        std::fs::File::open(&job.path)
+            .and_then(|mut f| f.read_to_end(bytes))
+            .map_err(|e| format!("{name}: {e}"))?;
+        let out = format_bytes(formatter, &name, bytes, &job.config)?;
+        Ok(f(bytes, out.as_bytes()))
+    })
 }
 
 /// Formats a file in place and returns the exit status.
 pub fn file(job: &Job, check: bool) -> u8 {
     let name = job.path.display();
-    let r = read(job).and_then(|(old, new)| {
-        if new.as_bytes() == old {
+    let r = read(job, |old, new| {
+        if new == old {
             return Ok(0);
         }
         if check {
             println!("{name}");
             return Ok(1);
         }
-        match write_atomically(&job.path, new.as_bytes()) {
+        match write_atomically(&job.path, new) {
             Ok(()) => Ok(0),
             Err(e) => Err(format!("{name}: {e}")),
         }
     });
-    r.unwrap_or_else(|e| {
+    r.flatten().unwrap_or_else(|e| {
         eprintln!("{e}");
         2
     })
@@ -252,8 +270,8 @@ pub fn stdin(options: Options, check: bool, path: Option<&Path>) -> u8 {
     let name = path.map_or("<stdin>".into(), |p| p.display().to_string());
     let out = match path.and_then(|p| p.file_name()) {
         Some(f) if dir.ignores(f) => bytes.clone(),
-        _ => match format_bytes(&name, &bytes, &dir.config) {
-            Ok(out) => out.into_bytes(),
+        _ => match format_bytes(&mut Formatter::default(), &name, &bytes, &dir.config) {
+            Ok(out) => out.as_bytes().to_vec(),
             Err(e) => {
                 eprintln!("{e}");
                 return 2;
