@@ -1,0 +1,6 @@
+principle = "keep-content"
+reason = "rustfmt はこのコメントを黙って削除する。"
+
+[witness]
+"/* a */ " = ""
+"/* b */ " = ""

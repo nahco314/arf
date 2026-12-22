@@ -1,0 +1,1305 @@
+//! 線形の中間表現（Doc）とプリンタ。
+//!
+//! すべての Doc は、作られた時点で桁に依存しない属性を持つ。プリンタは選んだ配置だけを
+//! 1 回たどり、先読みも巻き戻しもしない。守るべき条件は docs/design.md の 3.5 を参照。
+
+use crate::config::Config;
+use crate::lexer::{CommentKind, T, Tokens};
+
+/// Doc の番号。子の番号は必ず親より小さい。
+pub type D = u32;
+
+pub const INF: u32 = 1 << 28;
+
+#[inline]
+fn cap(n: u32) -> u32 {
+    if n >= INF { INF } else { n }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Nl {
+    /// 平らなら何も出さない。
+    Soft,
+    /// 平らなら空白。
+    Line,
+    Hard,
+    /// 空行。
+    Empty,
+    /// 行頭でなければ改行。
+    Fresh,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Kind {
+    Nil,
+    /// 次に文字が来れば空白 1 つ。続けて置いても 1 つにまとまる。
+    Space,
+    Tok(u32),
+    Str(&'static str),
+    Comment(u32),
+    /// 行末コメントをそろえる空白。
+    Pad(u32),
+    /// 原文のまま（トークンの範囲）。`shift` なら字下げだけそろえる。
+    Raw {
+        lo: u32,
+        hi: u32,
+        shift: bool,
+    },
+    Nl(Nl),
+    Concat {
+        at: u32,
+        n: u32,
+    },
+    Indent(D),
+    /// 要素を詰め込む。区切りは `, ` か、行頭にも置ける `| `。
+    Fill {
+        at: u32,
+        n: u32,
+        bar: bool,
+    },
+    Choice {
+        one: D,
+        rule: u32,
+    },
+    Flat(D),
+    Force(D),
+    /// `Brace` のために、ヘッダの始まりの行を覚える。
+    Mark(u32),
+    /// ` {`。ヘッダが複数行で、最後の行が閉じ括弧だけでなければ次の行に置く。
+    Brace(u32),
+    /// `Mark` の後で改行し、いまの行が閉じ括弧だけなら字下げせずに、そうでなければ字下げして続ける。
+    Tail(u32, D),
+    /// 続きの行。いまの行が短ければ同じ行に、そうでなければ字下げして次の行に置く。
+    Orphan(D),
+    /// 空のブロックを閉じる `}`。`Mark` から改行があったか、続けて置けなければ次の行に置く。
+    Shut(u32),
+    /// `else {`。直前が閉じ括弧だけの行でなければ改行する。
+    Else(u32, u32),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Attr {
+    /// 1 行にした幅。1 行にできなければ INF。
+    pub flat: u32,
+    /// 割ったときの先頭行の幅。
+    pub head: u32,
+    /// 中は平らなまま、最初の強制改行までの幅。
+    pub open: u32,
+    /// 一番外側だけ割ったときの行数。
+    pub lines: u32,
+    /// 全部割ったときの先頭行、2 行目以降の最大、最終行の幅。
+    pub first: u32,
+    pub rest: u32,
+    pub last: u32,
+    pub multi: bool,
+    pub can_break: bool,
+}
+
+/// 最後の呼び出しの引数を開いたチェーン。
+#[derive(Clone, Copy, Debug)]
+pub struct Hugged {
+    pub doc: D,
+    /// 最後の呼び出しの手前までの幅。
+    pub before: u32,
+    /// 最後の呼び出しの先頭行の幅。
+    pub head: u32,
+    /// 先頭行が 1 行の上限を超えるので、開かないほうがよいか。
+    pub long: bool,
+    pub lines: u32,
+    /// 引数を縦に置いて短く済むときの、名前と `(`、最も長い引数の幅。
+    pub open: (u32, u32),
+}
+
+/// 1 行に収まらないときの候補の選び方。どれも属性だけを見て O(1) で決まる。
+#[derive(Clone, Copy, Debug)]
+pub enum Rule {
+    Always(D),
+    /// 一覧の最後の要素だけを開くか、縦に並べるか。
+    List {
+        hug: Option<(D, u32)>,
+        /// 1 引数がチェーンで、縦に置けば短く済むときの (行数, 平らな幅)。
+        chain: Option<(u32, u32)>,
+        /// 1 引数が 2 行で次の行なら 1 行になるときの幅。
+        next: u32,
+        special: Option<(D, u32, u32)>,
+        rest: D,
+        vert: D,
+    },
+    Chain {
+        /// 根へ寄せる数ごとの縦の形。添字は空いている桁（0..=8）。
+        vert: [D; 9],
+        /// 全部が根に寄る場合に立つ。
+        all: u16,
+        all_doc: D,
+        hug: Option<Hugged>,
+        last_flat: u32,
+        root_flat: u32,
+    },
+    /// `root` は、次の行に置けば根が 1 行に収まるなら置くか。
+    Assign {
+        lhs: D,
+        rhs: D,
+        same: D,
+        next: D,
+        root: bool,
+    },
+    Guard {
+        one: D,
+        two: D,
+        /// パターンの始まりの `Mark`。
+        start: u32,
+    },
+    /// 腕の `=>` の後ろ。`guard` は、パターンの終わりの `Mark`。
+    Arm {
+        one: D,
+        wrap: D,
+        guard: Option<u32>,
+        body: D,
+        extend: bool,
+        whole: bool,
+        semi: u32,
+    },
+    /// `名前: 型 = 値`
+    Typed {
+        decl: u32,
+        prefix: u32,
+        ty: D,
+        value: u32,
+        same: D,
+        out: D,
+        open: D,
+        whole: u32,
+    },
+    /// 1 行の幅が（後続を除いて）収まれば `one`。
+    Fits {
+        one: D,
+        width: u32,
+        vert: D,
+    },
+    /// 次の行なら 1 行に収まれば `next`。
+    Below {
+        one: D,
+        next: D,
+    },
+    /// `one` の先頭行が収まれば `one`。
+    Head {
+        one: D,
+        head: u32,
+        vert: D,
+    },
+}
+
+pub struct Ir<'a> {
+    src: &'a str,
+    t: &'a Tokens,
+    pub kind: Vec<Kind>,
+    pub attr: Vec<Attr>,
+    kids: Vec<D>,
+    /// 子の後ろから最初の改行位置までの幅。最上位ビットは、改行位置があるか。
+    tails: Vec<u32>,
+    rules: Vec<Rule>,
+    /// Concat を組み立てるための作業用スタック。
+    stack: Vec<D>,
+    tab: u32,
+    marks: u32,
+}
+
+const BREAKS: u32 = 1 << 31;
+
+pub const NIL: D = 0;
+pub const SPACE: D = 1;
+pub const SOFT: D = 2;
+pub const LINE: D = 3;
+pub const HARD: D = 4;
+pub const EMPTY: D = 5;
+pub const COMMA: D = 6;
+pub const SEMI: D = 7;
+pub const LBRACE: D = 8;
+pub const RBRACE: D = 9;
+pub const BAR: D = 10;
+/// 行頭でなければ改行する。
+pub const FRESH: D = 11;
+
+pub fn width_of(s: &str) -> u32 {
+    if s.is_ascii() {
+        s.len() as u32
+    } else {
+        s.chars().map(char_width).sum()
+    }
+}
+
+/// 東アジアの全角などを 2 桁、結合文字を 0 桁と数える。
+fn char_width(c: char) -> u32 {
+    match c as u32 {
+        0..=0x2ff => 1,
+        0x300..=0x36f | 0x200b..=0x200f | 0x20d0..=0x20ff | 0xfe00..=0xfe0f => 0,
+        0x1100..=0x115f
+        | 0x2e80..=0x303e
+        | 0x3041..=0xa4cf
+        | 0xac00..=0xd7a3
+        | 0xf900..=0xfaff
+        | 0xfe30..=0xfe6f
+        | 0xff00..=0xff60
+        | 0xffe0..=0xffe6
+        | 0x1f300..=0x1f64f
+        | 0x1f680..=0x1f6ff
+        | 0x1f900..=0x1f9ff
+        | 0x20000..=0x3fffd => 2,
+        _ => 1,
+    }
+}
+
+impl<'a> Ir<'a> {
+    pub fn new(src: &'a str, t: &'a Tokens, config: &Config) -> Ir<'a> {
+        let n = t.len() * 3 + 16;
+        let mut ir = Ir {
+            src,
+            t,
+            kind: Vec::with_capacity(n),
+            attr: Vec::with_capacity(n),
+            kids: Vec::with_capacity(n),
+            tails: Vec::with_capacity(n),
+            rules: Vec::new(),
+            stack: Vec::new(),
+            tab: config.tab_spaces,
+            marks: 0,
+        };
+        ir.leaf(Kind::Nil, 0);
+        ir.leaf(Kind::Space, 1);
+        for nl in [Nl::Soft, Nl::Line, Nl::Hard, Nl::Empty] {
+            let flat = match nl {
+                Nl::Soft => 0,
+                Nl::Line => 1,
+                _ => INF,
+            };
+            let lines = if nl == Nl::Empty { 3 } else { 2 };
+            ir.add(
+                Kind::Nl(nl),
+                Attr {
+                    flat,
+                    lines,
+                    multi: true,
+                    can_break: true,
+                    ..Attr::default()
+                },
+            );
+        }
+        for s in [",", ";", "{", "}", "|"] {
+            ir.str(s);
+        }
+        ir.add(
+            Kind::Nl(Nl::Fresh),
+            Attr {
+                flat: INF,
+                lines: 2,
+                multi: true,
+                can_break: true,
+                ..Attr::default()
+            },
+        );
+        ir
+    }
+
+    pub fn add(&mut self, kind: Kind, attr: Attr) -> D {
+        self.kind.push(kind);
+        self.attr.push(attr);
+        self.kind.len() as u32 - 1
+    }
+    fn leaf(&mut self, kind: Kind, w: u32) -> D {
+        self.add(
+            kind,
+            Attr {
+                flat: w,
+                head: w,
+                open: w,
+                lines: 1,
+                first: w,
+                last: w,
+                ..Attr::default()
+            },
+        )
+    }
+    pub fn str(&mut self, s: &'static str) -> D {
+        self.leaf(Kind::Str(s), s.len() as u32)
+    }
+    pub fn pad(&mut self, n: u32) -> D {
+        self.leaf(Kind::Pad(n), n)
+    }
+    fn text(&mut self, kind: Kind, s: &str) -> D {
+        if !s.contains('\n') {
+            let w = width_of(s);
+            return self.leaf(kind, w);
+        }
+        let mut lines = 0;
+        let (mut first, mut rest, mut last) = (0, 0, 0);
+        for l in s.lines() {
+            last = width_of(l);
+            if lines == 0 {
+                first = last;
+            } else {
+                rest = rest.max(last);
+            }
+            lines += 1;
+        }
+        self.add(
+            kind,
+            Attr {
+                flat: INF,
+                head: first,
+                open: first,
+                lines,
+                first,
+                rest,
+                last,
+                multi: true,
+                can_break: true,
+            },
+        )
+    }
+    /// トークンそのもの。コメントは見ない。
+    pub fn tok(&mut self, i: u32) -> D {
+        let s = self.t.text(self.src, i);
+        if matches!(self.t.kind[i as usize], T::Str | T::RawStr) {
+            return self.text(Kind::Tok(i), s);
+        }
+        let w = width_of(s);
+        self.leaf(Kind::Tok(i), w)
+    }
+    pub fn comment(&mut self, i: u32) -> D {
+        let c = self.t.comments[i as usize];
+        let s = self.src[c.start as usize..c.end as usize].trim_end();
+        if c.block {
+            return self.text(Kind::Comment(i), s);
+        }
+        // 行コメントの後は必ず改行する。幅は折り方の判断に入れない。
+        let w = width_of(s);
+        self.add(
+            Kind::Comment(i),
+            Attr {
+                flat: INF,
+                lines: 1,
+                first: w,
+                last: w,
+                ..Attr::default()
+            },
+        )
+    }
+    pub fn raw(&mut self, lo: u32, hi: u32, shift: bool) -> D {
+        let s = &self.src[self.t.start[lo as usize] as usize..self.t.end[hi as usize - 1] as usize];
+        self.text(Kind::Raw { lo, hi, shift }, s)
+    }
+
+    pub fn mark(&self) -> usize {
+        self.stack.len()
+    }
+    #[inline]
+    pub fn push(&mut self, d: D) {
+        if d != NIL {
+            self.stack.push(d);
+        }
+    }
+    pub fn pushed(&self, m: usize) -> &[D] {
+        &self.stack[m..]
+    }
+    pub fn replace(&mut self, at: usize, d: D) {
+        self.stack[at] = d;
+    }
+    pub fn pop(&mut self) -> Option<D> {
+        self.stack.pop()
+    }
+    /// `m` 以降に積んだものを連結する。
+    pub fn cat(&mut self, m: usize) -> D {
+        match self.stack.len() - m {
+            0 => return NIL,
+            1 => return self.stack.pop().unwrap(),
+            _ => {}
+        }
+        let at = self.kids.len() as u32;
+        let n = (self.stack.len() - m) as u32;
+        let mut a = Attr {
+            lines: 1,
+            ..Attr::default()
+        };
+        let mut open_done = false;
+        for i in m..self.stack.len() {
+            let d = self.stack[i];
+            let x = self.attr[d as usize];
+            self.kids.push(d);
+            if !open_done {
+                a.open += if x.flat >= INF { x.open } else { x.flat };
+                open_done = x.flat >= INF;
+            }
+            a.lines += match self.kind[d as usize] {
+                Kind::Nl(Nl::Empty) => 2,
+                Kind::Nl(_) => 1,
+                _ if x.flat >= INF => x.lines - 1,
+                _ => 0,
+            };
+            a.flat = cap(a.flat + x.flat);
+            join(&mut a, &x);
+        }
+        // 右から: 自分の後ろから最初の改行位置まで
+        self.tails.resize(self.kids.len(), 0);
+        let (mut w, mut b) = (0, false);
+        for i in (at..at + n).rev() {
+            self.tails[i as usize] = w | if b { BREAKS } else { 0 };
+            let x = self.attr[self.kids[i as usize] as usize];
+            if x.can_break {
+                (w, b) = (x.head, true);
+            } else {
+                w = cap(w + x.head);
+            }
+        }
+        a.head = w;
+        a.can_break = b;
+        self.stack.truncate(m);
+        self.add(Kind::Concat { at, n }, a)
+    }
+    pub fn seq(&mut self, ds: &[D]) -> D {
+        let m = self.mark();
+        for &d in ds {
+            self.push(d);
+        }
+        self.cat(m)
+    }
+    pub fn indent(&mut self, d: D) -> D {
+        if d == NIL {
+            return NIL;
+        }
+        let mut a = self.attr[d as usize];
+        if a.multi {
+            a.rest += self.tab;
+            a.last += self.tab;
+        }
+        self.add(Kind::Indent(d), a)
+    }
+    pub fn fill(&mut self, ds: &[D], bar: bool) -> D {
+        let sep = if bar { 3 } else { 2 };
+        let at = self.kids.len() as u32;
+        self.kids.extend_from_slice(ds);
+        self.tails.resize(self.kids.len(), 0);
+        let flat = ds
+            .iter()
+            .fold(0, |s, &d| cap(s + self.attr[d as usize].flat + sep))
+            .saturating_sub(sep);
+        let f = self.attr[ds[0] as usize];
+        let widest = ds
+            .iter()
+            .map(|&d| self.attr[d as usize].flat)
+            .max()
+            .unwrap_or(0);
+        self.add(
+            Kind::Fill {
+                at,
+                n: ds.len() as u32,
+                bar,
+            },
+            Attr {
+                flat: cap(flat),
+                head: f.head,
+                open: f.open,
+                lines: 1,
+                first: widest,
+                rest: widest,
+                last: widest,
+                multi: ds.len() > 1,
+                can_break: ds.len() > 1,
+            },
+        )
+    }
+    /// `one` が収まらなければ `rule` で選ぶ。`exp` は、割ったときの代表の形。
+    pub fn choice(&mut self, one: D, rule: Rule, exp: D, flat: u32) -> D {
+        let mut a = self.attr[exp as usize];
+        a.flat = cap(flat);
+        self.rules.push(rule);
+        let rule = self.rules.len() as u32 - 1;
+        self.add(Kind::Choice { one, rule }, a)
+    }
+    /// 収まれば `one`、駄目なら `vert`。
+    pub fn either(&mut self, one: D, vert: D) -> D {
+        let flat = self.flat(one);
+        self.choice(one, Rule::Always(vert), vert, flat)
+    }
+    pub fn either_capped(&mut self, one: D, vert: D, ok: bool) -> D {
+        let flat = if ok { self.flat(one) } else { INF };
+        self.choice(one, Rule::Always(vert), vert, flat)
+    }
+    pub fn flatten(&mut self, d: D) -> D {
+        let x = self.attr[d as usize];
+        let fits = x.flat < INF;
+        let a = if fits {
+            Attr {
+                flat: x.flat,
+                head: x.flat,
+                open: x.flat,
+                lines: 1,
+                first: x.flat,
+                last: x.flat,
+                ..Attr::default()
+            }
+        } else {
+            x
+        };
+        self.add(Kind::Flat(d), a)
+    }
+    pub fn force(&mut self, d: D) -> D {
+        let mut a = self.attr[d as usize];
+        if a.can_break {
+            if a.flat < INF {
+                a.open = a.head;
+            }
+            a.flat = INF;
+        }
+        self.add(Kind::Force(d), a)
+    }
+    pub fn new_mark(&mut self) -> (D, u32) {
+        self.marks += 1;
+        (self.leaf(Kind::Mark(self.marks - 1), 0), self.marks - 1)
+    }
+    pub fn brace(&mut self, mark: u32) -> D {
+        self.own_line(Kind::Brace(mark), 2)
+    }
+    pub fn shut(&mut self, mark: u32) -> D {
+        self.own_line(Kind::Shut(mark), 1)
+    }
+    pub fn else_(&mut self, mark: u32, tok: u32) -> D {
+        self.own_line(Kind::Else(mark, tok), 7)
+    }
+    /// 前の要素に続けられなければ次の行へ移る葉。前の要素から見ると改行位置。
+    fn own_line(&mut self, kind: Kind, w: u32) -> D {
+        let d = self.leaf(kind, w);
+        let a = &mut self.attr[d as usize];
+        a.head = 0;
+        a.can_break = true;
+        d
+    }
+    pub fn orphan(&mut self, d: D) -> D {
+        let x = self.seq(&[HARD, d]);
+        let x = self.indent(x);
+        let a = self.attr[x as usize];
+        self.add(Kind::Orphan(d), a)
+    }
+    pub fn tail(&mut self, mark: u32, d: D) -> D {
+        let x = self.indent(d);
+        let a = self.attr[x as usize];
+        self.add(Kind::Tail(mark, d), a)
+    }
+    /// 1 行の形を捨てたもの。
+    pub fn broken(&self, d: D) -> D {
+        match self.kind[d as usize] {
+            Kind::Choice { rule, .. } => match self.rules[rule as usize] {
+                Rule::Always(x) => x,
+                _ => d,
+            },
+            _ => d,
+        }
+    }
+    pub fn set_head(&mut self, d: D, w: u32) {
+        self.attr[d as usize].head = w;
+    }
+    /// `mark` から積んだものを 1 行に置いた幅。
+    pub fn open_width(&self, m: usize) -> u32 {
+        self.stack[m..]
+            .iter()
+            .fold(0, |s, &d| cap(s + self.flat(d)))
+    }
+    pub fn set_flat(&mut self, d: D, w: u32) {
+        self.attr[d as usize].flat = w;
+    }
+    pub fn no_flat(&mut self, d: D) {
+        self.attr[d as usize].flat = INF;
+    }
+    pub fn set_lines(&mut self, d: D, lines: u32) {
+        self.attr[d as usize].lines = lines;
+    }
+    #[inline]
+    pub fn flat(&self, d: D) -> u32 {
+        self.attr[d as usize].flat
+    }
+    #[inline]
+    pub fn a(&self, d: D) -> Attr {
+        self.attr[d as usize]
+    }
+    /// 全部割ったときの最も長い行。
+    pub fn wmin(&self, d: D) -> u32 {
+        let a = self.attr[d as usize];
+        a.first.max(a.rest)
+    }
+}
+
+fn join(a: &mut Attr, x: &Attr) {
+    let line = cap(a.last + x.first);
+    if !a.multi {
+        a.first = line;
+    }
+    if x.multi {
+        if a.multi {
+            a.rest = a.rest.max(line);
+        }
+        a.rest = a.rest.max(x.rest).max(x.last);
+        a.last = x.last;
+    } else {
+        a.last = line;
+        if a.multi {
+            a.rest = a.rest.max(line);
+        }
+    }
+    a.multi |= x.multi;
+}
+
+struct Frame {
+    d: D,
+    flat: bool,
+    force: bool,
+    ind: u32,
+    tail: u32,
+}
+
+pub struct Printed {
+    pub text: String,
+    /// 出したトークンの番号（足した文字は `u32::MAX`）と、出力での位置。
+    pub toks: Vec<u32>,
+    pub comments: Vec<u32>,
+}
+
+struct Printer {
+    out: String,
+    /// いまの行の始まり。
+    line_start: usize,
+    lines: u32,
+    /// いまの桁。行の先頭なら字下げの幅。
+    col: u32,
+    at_start: bool,
+    space: bool,
+    toks: Vec<u32>,
+    comments: Vec<u32>,
+    tab: u32,
+    hard_tabs: bool,
+}
+
+impl Printer {
+    fn lead(&mut self) {
+        if self.at_start {
+            self.at_start = false;
+            let n = self.col as usize;
+            self.pad(n);
+        } else if self.space {
+            self.out.push(' ');
+            self.col += 1;
+        }
+        self.space = false;
+    }
+    fn pad(&mut self, mut n: usize) {
+        if self.hard_tabs && self.tab > 0 {
+            for _ in 0..n / self.tab as usize {
+                self.out.push('\t');
+            }
+            n %= self.tab as usize;
+        }
+        const S: &str = "                                                                ";
+        while n > 0 {
+            let k = n.min(S.len());
+            self.out.push_str(&S[..k]);
+            n -= k;
+        }
+    }
+    fn put(&mut self, s: &str, w: u32) {
+        self.lead();
+        self.out.push_str(s);
+        self.col += w;
+    }
+    fn newline(&mut self, ind: u32) {
+        // 行末の空白は残さない
+        self.out.push('\n');
+        self.line_start = self.out.len();
+        self.lines += 1;
+        self.col = ind;
+        self.at_start = true;
+        self.space = false;
+    }
+    fn cur(&self) -> u32 {
+        self.col + (self.space && !self.at_start) as u32
+    }
+    /// 複数行の文字列などを置いた後の桁。
+    fn put_multi(&mut self, s: &str) {
+        self.lead();
+        self.out.push_str(s);
+        match s.rfind('\n') {
+            Some(i) => {
+                self.lines += s.matches('\n').count() as u32;
+                self.line_start = self.out.len() - (s.len() - i - 1);
+                self.col = width_of(&s[i + 1..]);
+            }
+            None => self.col += width_of(s),
+        }
+    }
+    /// いまの行が、字下げの直後の閉じ括弧だけか。
+    fn closes_only(&self, ind: u32) -> bool {
+        let line = &self.out[self.line_start..];
+        let t = line.trim_start();
+        t.bytes()
+            .all(|c| matches!(c, b')' | b']' | b'}' | b'?' | b'>' | b' '))
+            && self.col.saturating_sub(t.len() as u32) <= ind
+    }
+    /// ブロックコメントと原文の写しで、2 行目以降の字下げをそろえる。
+    fn reindent(
+        &mut self,
+        s: &str,
+        ind: u32,
+        base: usize,
+        strings: &[(usize, usize)],
+        stars: bool,
+    ) {
+        self.lead();
+        let mut it = s.split('\n');
+        let first = it.next().unwrap_or("").trim_end();
+        self.out.push_str(first);
+        self.col += width_of(first);
+        // 行の始まりが文字列の中なら触らない
+        let mut pos = base + s.find('\n').map_or(s.len(), |i| i + 1);
+        let mut si = 0;
+        let mut lines: Vec<(&str, bool, Option<u32>)> = Vec::new();
+        let mut min = u32::MAX;
+        for l in it {
+            while si < strings.len() && strings[si].1 <= pos {
+                si += 1;
+            }
+            let end = pos + l.len();
+            // 行頭が文字列の中にある行
+            let starts_in = strings.get(si).is_some_and(|r| r.0 < pos && pos < r.1);
+            let blank = l.trim().is_empty();
+            let w = (!blank).then(|| {
+                l.bytes()
+                    .take_while(|c| matches!(c, b' ' | b'\t'))
+                    .map(|c| if c == b'\t' { self.tab } else { 1 })
+                    .sum()
+            });
+            if !starts_in && let Some(w) = w {
+                min = min.min(w);
+            }
+            lines.push((l, starts_in, w));
+            pos = end + 1;
+        }
+        if min == u32::MAX {
+            min = 0;
+        }
+        // どの行も `*` で始まるコメントは、`/*` の `*` にそろえる
+        let stars = stars && lines.iter().all(|l| l.0.trim_start().starts_with('*'));
+        for (l, keep, w) in lines {
+            self.newline(0);
+            self.at_start = false;
+            if keep {
+                self.out.push_str(l.strip_suffix('\r').unwrap_or(l));
+                self.col = width_of(l);
+                continue;
+            }
+            let Some(w) = w else { continue };
+            let t = l.trim();
+            let n = if stars {
+                ind + (w > 0 || ind > 0) as u32
+            } else {
+                ind + w - min
+            };
+            self.pad(n as usize);
+            self.out.push_str(t);
+            self.col = n + width_of(t);
+        }
+    }
+}
+
+pub fn print(ir: &Ir, root: D, config: &Config, cap_hint: usize) -> Printed {
+    let width = config.max_width;
+    let mut p = Printer {
+        out: String::with_capacity(cap_hint),
+        line_start: 0,
+        lines: 0,
+        col: 0,
+        at_start: true,
+        space: false,
+        toks: Vec::with_capacity(ir.t.len()),
+        comments: Vec::with_capacity(ir.t.comments.len()),
+        tab: config.tab_spaces,
+        hard_tabs: config.hard_tabs,
+    };
+    let mut marks = vec![0u32; ir.marks as usize];
+    let mut st = vec![Frame {
+        d: root,
+        flat: false,
+        force: false,
+        ind: 0,
+        tail: 0,
+    }];
+    while let Some(Frame {
+        d,
+        flat,
+        force,
+        ind,
+        tail,
+    }) = st.pop()
+    {
+        let a = &ir.attr[d as usize];
+        match ir.kind[d as usize] {
+            Kind::Nil => {}
+            Kind::Space => p.space = true,
+            Kind::Tok(i) => {
+                p.toks.push(i);
+                let s = ir.t.text(ir.src, i);
+                if a.flat < INF {
+                    p.put(s, a.flat)
+                } else {
+                    p.put_multi(s)
+                }
+            }
+            Kind::Str(s) => {
+                if s.is_empty() {
+                    continue;
+                }
+                p.toks.push(u32::MAX);
+                p.put(s, s.len() as u32);
+            }
+            Kind::Pad(n) => {
+                if n > 0 {
+                    p.lead();
+                    p.pad(n as usize);
+                    p.col += n;
+                }
+            }
+            Kind::Comment(i) => {
+                p.comments.push(i);
+                let c = ir.t.comments[i as usize];
+                let s = trim_comment(&ir.src[c.start as usize..c.end as usize], c.kind);
+                if a.multi {
+                    let at = if p.at_start { p.col } else { ind };
+                    p.reindent(s, at, c.start as usize, &[], true);
+                } else {
+                    p.put(s, a.last);
+                }
+            }
+            Kind::Raw { lo, hi, shift } => {
+                p.toks.extend(lo..hi);
+                let (s, e) = (
+                    ir.t.start[lo as usize] as usize,
+                    ir.t.end[hi as usize - 1] as usize,
+                );
+                for i in lo..hi {
+                    if i > lo {
+                        p.comments.extend(ir.t.comments_before(i).map(|c| c as u32));
+                    }
+                }
+                let text = &ir.src[s..e];
+                if shift && a.multi {
+                    let strings: Vec<_> = (lo..hi)
+                        .filter(|&i| matches!(ir.t.kind[i as usize], T::Str | T::RawStr))
+                        .map(|i| {
+                            (
+                                ir.t.start[i as usize] as usize,
+                                ir.t.end[i as usize] as usize,
+                            )
+                        })
+                        .collect();
+                    p.reindent(text, ind, s, &strings, false);
+                } else {
+                    p.put_multi(text);
+                }
+            }
+            Kind::Nl(nl) => {
+                if flat && a.flat < INF {
+                    if nl == Nl::Line {
+                        p.space = true;
+                    }
+                } else if nl != Nl::Fresh || !p.at_start {
+                    p.newline(ind);
+                    if nl == Nl::Empty {
+                        p.newline(ind);
+                    }
+                }
+            }
+            Kind::Concat { at, n } => {
+                let r = at as usize..(at + n) as usize;
+                let last_break = if force {
+                    r.clone()
+                        .rev()
+                        .find(|&i| ir.attr[ir.kids[i] as usize].can_break)
+                } else {
+                    None
+                };
+                for i in r.rev() {
+                    let t = ir.tails[i];
+                    let tail = if t & BREAKS != 0 {
+                        t & !BREAKS
+                    } else {
+                        t + tail
+                    };
+                    st.push(Frame {
+                        d: ir.kids[i],
+                        flat,
+                        force: Some(i) == last_break,
+                        ind,
+                        tail,
+                    });
+                }
+            }
+            Kind::Indent(x) => st.push(Frame {
+                d: x,
+                flat,
+                force,
+                ind: ind + p.tab,
+                tail,
+            }),
+            Kind::Flat(x) => st.push(Frame {
+                d: x,
+                flat: true,
+                force: false,
+                ind,
+                tail,
+            }),
+            Kind::Force(x) => st.push(Frame {
+                d: x,
+                flat,
+                force: !flat,
+                ind,
+                tail,
+            }),
+            Kind::Choice { one, rule } => {
+                let col = p.cur();
+                if flat || (!force && col + a.flat + tail <= width) {
+                    st.push(Frame {
+                        d: one,
+                        flat: true,
+                        force: false,
+                        ind,
+                        tail,
+                    });
+                } else {
+                    let (d, force) =
+                        ir.choose(&ir.rules[rule as usize], col, ind, tail, width, |m| {
+                            p.lines > marks[m as usize] && !p.closes_only(ind)
+                        });
+                    st.push(Frame {
+                        d,
+                        flat: false,
+                        force,
+                        ind,
+                        tail,
+                    });
+                }
+            }
+            Kind::Fill { at, n, bar } => {
+                let all_flat = flat || p.cur() + a.flat + tail <= width;
+                let mut c = p.cur();
+                let base = st.len();
+                let sep = if bar { 3 } else { 2 };
+                let f = |d, flat| Frame {
+                    d,
+                    flat,
+                    force: false,
+                    ind,
+                    tail: 0,
+                };
+                for (k, i) in (at..at + n).enumerate() {
+                    let x = ir.kids[i as usize];
+                    let w = ir.attr[x as usize].flat;
+                    if k > 0 {
+                        if !bar {
+                            st.push(f(COMMA, true));
+                        }
+                        // 最後の要素の後ろには `,` などが付く
+                        if all_flat || c + sep + w + if bar { 5 } else { 1 } < width {
+                            st.push(f(SPACE, true));
+                            c += sep;
+                        } else {
+                            st.push(f(HARD, false));
+                            c = ind + sep - 2;
+                        }
+                        if bar {
+                            st.push(f(BAR, true));
+                            st.push(f(SPACE, true));
+                        }
+                    }
+                    c = cap(c + w);
+                    st.push(Frame {
+                        d: x,
+                        flat: all_flat,
+                        force: false,
+                        ind,
+                        tail: 1,
+                    });
+                }
+                st[base..].reverse();
+            }
+            Kind::Tail(m, x) => {
+                let flush = p.lines > marks[m as usize] && p.closes_only(ind);
+                st.push(Frame {
+                    d: x,
+                    flat,
+                    force,
+                    ind: ind + if flush { 0 } else { p.tab },
+                    tail,
+                });
+            }
+            Kind::Orphan(x) => {
+                if p.cur() <= ind + p.tab {
+                    st.push(Frame {
+                        d: x,
+                        flat,
+                        force,
+                        ind,
+                        tail,
+                    });
+                    p.space = true;
+                } else {
+                    p.newline(ind + p.tab);
+                    st.push(Frame {
+                        d: x,
+                        flat,
+                        force,
+                        ind: ind + p.tab,
+                        tail,
+                    });
+                }
+            }
+            Kind::Mark(m) => marks[m as usize] = p.lines,
+            Kind::Brace(m) => {
+                if !p.at_start
+                    && (p.cur() + 2 > width || (p.lines > marks[m as usize] && !p.closes_only(ind)))
+                {
+                    p.newline(ind);
+                }
+                p.space = true;
+                p.toks.push(u32::MAX);
+                p.put("{", 1);
+            }
+            Kind::Shut(m) => {
+                if p.lines > marks[m as usize] || p.cur() + 1 + tail > width {
+                    p.newline(ind);
+                }
+                p.toks.push(u32::MAX);
+                p.put("}", 1);
+            }
+            Kind::Else(m, i) => {
+                if p.at_start {
+                } else if p.cur() + 7 > width
+                    || (p.lines > marks[m as usize]
+                        && (p.out.ends_with('?') || !p.closes_only(ind)))
+                {
+                    p.newline(ind);
+                }
+                p.space = true;
+                p.toks.push(i);
+                p.put("else", 4);
+                p.space = true;
+                p.toks.push(u32::MAX);
+                p.put("{", 1);
+            }
+        }
+    }
+    Printed {
+        text: p.out,
+        toks: p.toks,
+        comments: p.comments,
+    }
+}
+
+/// 行末の空白を落とす。doc コメントの、改行を表す 2 つ以上の空白は残す。
+fn trim_comment(s: &str, k: CommentKind) -> &str {
+    if matches!(k, CommentKind::OuterDoc | CommentKind::InnerDoc) && s.ends_with("  ") {
+        s
+    } else {
+        s.trim_end()
+    }
+}
+
+impl Ir<'_> {
+    /// 候補を 1 つ選ぶ。必ず選べる。2 番目は「一番外側を必ず割る」か。
+    fn choose(
+        &self,
+        rule: &Rule,
+        col: u32,
+        ind: u32,
+        tail: u32,
+        w: u32,
+        moved: impl Fn(u32) -> bool,
+    ) -> (D, bool) {
+        let tab = self.tab;
+        let d = match *rule {
+            Rule::Always(d) => d,
+            Rule::List {
+                hug,
+                chain,
+                next,
+                special,
+                rest,
+                vert,
+            } => {
+                if let Some((h, hw)) = hug
+                    && col + 1 + hw <= w
+                {
+                    if let Some((lines, f)) = chain
+                        && lines < 5
+                        && f < INF
+                        && ind + tab + f < w
+                    {
+                        return (vert, false);
+                    }
+                    if ind + tab + next < w {
+                        return (vert, false);
+                    }
+                    return (h, false);
+                }
+                if let Some((s, a, b)) = special
+                    && ind + tab + a <= w
+                    && ind + tab + b <= w
+                {
+                    return (s, false);
+                }
+                rest
+            }
+            Rule::Chain {
+                vert,
+                all,
+                all_doc,
+                hug,
+                last_flat,
+                root_flat,
+            } => {
+                let room = tab.saturating_sub(col.saturating_sub(ind)).min(8) as usize;
+                if all & (1 << room) != 0 {
+                    return (all_doc, false);
+                }
+                let v = vert[room];
+                if let Some(Hugged {
+                    doc,
+                    before,
+                    head,
+                    open,
+                    ..
+                }) = hug
+                    && col + before + head > w
+                    && cap(ind + tab + last_flat + tail) > w
+                    && col + before + open.0 <= w
+                    && ind + tab + open.1 <= w
+                {
+                    return (doc, false);
+                }
+                if let Some(Hugged {
+                    doc: h,
+                    before,
+                    head,
+                    lines,
+                    long: false,
+                    ..
+                }) = hug
+                    && col + before + head <= w
+                {
+                    if before > root_flat && last_flat < INF && col + before + last_flat + tail <= w
+                    {
+                        return (v, false);
+                    }
+                    let own_line = last_flat < INF && ind + tab + last_flat + tail <= w;
+                    if lines >= 5 || !own_line {
+                        return (h, false);
+                    }
+                }
+                v
+            }
+            Rule::Assign {
+                lhs,
+                rhs,
+                same,
+                next,
+                root,
+            } => {
+                let l = self.flat(lhs);
+                let r = self.a(rhs);
+                let c = col + l + 1;
+                if c <= w {
+                    if (r.flat < INF && c + r.flat + tail > w && ind + tab + r.flat + tail <= w)
+                        || (c + r.head > w && r.head < c)
+                        || ((root || r.flat >= INF) && c + r.open > w && ind + tab + r.open <= w)
+                    {
+                        return (next, false);
+                    }
+                }
+                same
+            }
+            Rule::Guard { one, two, start } => {
+                let fits = col + self.flat(one) + tail <= w;
+                if !moved(start) && (fits || col <= ind + tab) {
+                    one
+                } else {
+                    two
+                }
+            }
+            Rule::Arm {
+                one,
+                wrap,
+                guard,
+                body,
+                extend,
+                whole,
+                semi,
+            } => {
+                let b = self.a(body);
+                let c = col + 1;
+                if guard.is_some_and(moved) {
+                    // ガードだけの行の後ろには続けない
+                    wrap
+                } else if b.flat < INF && c + b.flat < w {
+                    one
+                } else if b.flat < INF && ind + tab + b.flat + semi <= w {
+                    wrap
+                } else if extend && c + if whole { b.open } else { b.head } <= w {
+                    one
+                } else {
+                    wrap
+                }
+            }
+            Rule::Typed {
+                decl,
+                prefix,
+                ty,
+                value,
+                same,
+                out,
+                open,
+                whole,
+            } => {
+                let t = self.a(ty);
+                if col + decl <= w {
+                    same
+                } else if !t.can_break
+                    || cap(ind + tab + t.flat + 3 + value + tail) <= w
+                    || ind + tab + whole <= w
+                    || col + prefix + t.head > w
+                    || ind + whole > w
+                {
+                    out
+                } else {
+                    open
+                }
+            }
+            Rule::Fits { one, width, vert } => {
+                if col + width <= w {
+                    one
+                } else {
+                    vert
+                }
+            }
+            Rule::Below { one, next } => {
+                if ind + tab + self.flat(one) + tail <= w {
+                    next
+                } else {
+                    one
+                }
+            }
+            Rule::Head { one, head, vert } => {
+                if col + head <= w {
+                    one
+                } else {
+                    vert
+                }
+            }
+        };
+        (d, false)
+    }
+}

@@ -1,0 +1,44 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup toolchain install 1.100.1 --profile minimal -c rustfmt
+      - uses: actions/cache@v4
+        with:
+          path: tests/.cache/corpus
+          key: corpus-${{ hashFiles('tests/corpus.toml', 'tests/corpus.py') }}
+      - run: cargo +stable build --release --locked
+      - run: cargo +stable test --locked
+      - run: tests/corpus.py
+      - run: tests/run.py --arf target/release/arf
+      - name: arf 自身のコード
+        run: target/release/arf format --check src demo/src examples
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.95 --profile minimal
+      - run: cargo +1.95 check --locked
+
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal -t wasm32-unknown-unknown
+      - run: RUSTUP_TOOLCHAIN=stable demo/build.sh
+      - run: node demo/check.mjs

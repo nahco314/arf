@@ -1,0 +1,51 @@
+# 外部コーパス。中身はリポジトリに含めず、`tests/corpus.py` がこのコミットを取得する。
+# commit を上げたら tests/run.py oracle も走らせること。
+
+[[corpus]]
+name = "rustfmt-tests"
+repo = "https://github.com/rust-lang/rust"
+commit = "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf" # rustfmt 1.11.0-stable (Rust 1.100.1)
+paths = ["src/tools/rustfmt/tests/source", "src/tools/rustfmt/tests/target"]
+license = "MIT OR Apache-2.0"
+edition = "2021"
+
+[[corpus]]
+name = "ripgrep"
+repo = "https://github.com/BurntSushi/ripgrep"
+commit = "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f"
+paths = ["crates"]
+license = "Unlicense OR MIT"
+edition = "2024"
+
+[[corpus]]
+name = "serde"
+repo = "https://github.com/serde-rs/serde"
+commit = "0233d417233589e5429d6235cacdb93d738d543a"
+paths = ["serde", "serde_core", "serde_derive", "test_suite"]
+license = "MIT OR Apache-2.0"
+edition = "2021"
+
+[[corpus]]
+name = "regex"
+repo = "https://github.com/rust-lang/regex"
+commit = "fde4946d4a3cb367338a21493ec91ec7106a12b4"
+paths = ["src", "regex-automata/src", "regex-syntax/src"]
+license = "MIT OR Apache-2.0"
+edition = "2021"
+
+[[corpus]]
+name = "tokio"
+repo = "https://github.com/tokio-rs/tokio"
+commit = "5fb19a83dcd29e63fbd1c185c3a478607b67bd67"
+paths = ["tokio/src", "tokio/tests"]
+license = "MIT"
+edition = "2021"
+
+[[corpus]]
+name = "rust-analyzer"
+repo = "https://github.com/rust-lang/rust-analyzer"
+commit = "f7b00e7289dc3bf8fb2674932b902f5429c2246d"
+paths = ["crates"]
+license = "MIT OR Apache-2.0"
+edition = "2024"
+bench_only = true # 大きいのでベンチマーク専用

@@ -1,0 +1,2 @@
+principle = "never-give-up"
+reason = "コメントがあるだけで、rustfmt は条件式を入力のまま出力する。コメントを除いた形は rustfmt の整形結果と同じ。"

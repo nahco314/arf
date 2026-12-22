@@ -1,0 +1,16 @@
+[package]
+name = "arf"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "A fast, robust Rust formatter that never gives up"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/nahco314/arf"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+
+[workspace]
+members = ["demo"]

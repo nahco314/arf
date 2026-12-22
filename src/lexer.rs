@@ -1,0 +1,755 @@
+//! 字句解析器。空白はトークンにせず `flags` に畳み、コメントは別の列に置く。
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[repr(u8)]
+#[rustfmt::skip]
+pub enum T {
+    Eof, Ident, RawIdent, MacroVar, Lifetime, Int, Float, Str, RawStr, Char,
+    // 記号は 1 文字ずつ。隣と連結しているかは JOINT で分かる。
+    LParen, RParen, LBrace, RBrace, LBrack, RBrack,
+    Semi, Comma, Dot, Colon, Eq, Bang, Lt, Gt, Minus, Plus, Star, Slash, Percent,
+    Caret, Amp, Pipe, At, Hash, Question, Dollar, Tilde, Backslash, Underscore,
+    // 予約語
+    As, Break, Const, Continue, Crate, Else, Enum, Extern, False, Fn, For, If, Impl, In,
+    Let, Loop, Match, Mod, Move, Mut, Pub, Ref, Return, SelfLower, SelfUpper, Static,
+    Struct, Super, Trait, True, Type, Unsafe, Use, Where, While, Async, Await, Dyn,
+}
+
+/// 直前に改行がある。
+pub const NL: u8 = 1;
+/// 直前（コメントがあれば最後のコメントとの間）に空行がある。
+pub const BLANK: u8 = 2;
+/// 直前にコメントがある。
+pub const COMMENT: u8 = 4;
+/// 次のトークンと隙間なく続く。
+pub const JOINT: u8 = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CommentKind {
+    Line,
+    Block,
+    /// `///` と `/** */`
+    OuterDoc,
+    /// `//!` と `/*! */`
+    InnerDoc,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Comment {
+    pub start: u32,
+    pub end: u32,
+    /// このコメントの直後のトークン。
+    pub before: u32,
+    pub kind: CommentKind,
+    pub block: bool,
+    /// `NL` と `BLANK` の意味はトークンと同じ。
+    pub flags: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error {
+    pub offset: u32,
+    pub msg: String,
+}
+
+#[derive(Default)]
+pub struct Tokens {
+    pub kind: Vec<T>,
+    pub flags: Vec<u8>,
+    pub start: Vec<u32>,
+    pub end: Vec<u32>,
+    /// 括弧の相手。括弧でなければ 0。
+    pub pair: Vec<u32>,
+    pub comments: Vec<Comment>,
+    /// `#!` 行または frontmatter の終わり。
+    pub prologue: u32,
+}
+
+impl Tokens {
+    pub fn len(&self) -> usize {
+        self.kind.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.kind.len() <= 1
+    }
+    pub fn text<'a>(&self, src: &'a str, i: u32) -> &'a str {
+        &src[self.start[i as usize] as usize..self.end[i as usize] as usize]
+    }
+    /// 2015 では `async` と `await` は識別子。
+    pub fn demote_async(&mut self) {
+        use T::*;
+        for i in 0..self.kind.len() - 1 {
+            let next = self.kind[i + 1];
+            if self.kind[i] == Await
+                || self.kind[i] == Async
+                    && !matches!(next, Fn | Unsafe | Extern | LBrace | Move | Pipe)
+            {
+                self.kind[i] = Ident;
+            }
+        }
+    }
+    /// `i` と次のトークンで、離せない 1 つの記号になっているか。
+    /// 離してもよい場合がある `&&` `||` `>=` は含めない。
+    pub fn is_glued(&self, i: u32) -> bool {
+        use T::*;
+        let i = i as usize;
+        self.flags[i] & JOINT != 0
+            && match (self.kind[i], self.kind[i + 1]) {
+                (
+                    Eq | Plus | Minus | Star | Slash | Percent | Caret | Amp | Pipe | Bang
+                    | Lt | Dot,
+                    Eq,
+                ) => true,
+                (Eq | Minus, Gt) | (Dot, Dot) => true,
+                (Colon, Colon) => self.flags[i + 1] & JOINT == 0 || self.kind[i + 2] != Colon,
+                _ => false,
+            }
+    }
+    pub fn is_larrow(&self, i: u32) -> bool {
+        let i = i as usize;
+        self.kind[i] == T::Lt && self.flags[i] & JOINT != 0 && self.kind[i + 1] == T::Minus
+    }
+    /// トークン `i` の直前にあるコメントの範囲。
+    pub fn comments_before(&self, i: u32) -> std::ops::Range<usize> {
+        if self.flags[i as usize] & COMMENT == 0 {
+            return 0..0;
+        }
+        let lo = self.comments.partition_point(|c| c.before < i);
+        let len = self.comments[lo..]
+            .iter()
+            .take_while(|c| c.before == i)
+            .count();
+        lo..lo + len
+    }
+}
+
+fn is_ident_start(c: char) -> bool {
+    c == '_' || c.is_alphabetic()
+}
+fn is_ident_continue(c: char) -> bool {
+    c == '_' || c.is_alphanumeric() || (!c.is_ascii() && is_other_continue(c))
+}
+/// `is_alphanumeric` に入らない XID_Continue（結合文字など）を緩く受け入れる。
+fn is_other_continue(c: char) -> bool {
+    !c.is_whitespace()
+        && !c.is_control()
+        && !matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}')
+}
+
+const ID: u8 = 1;
+const DIGIT: u8 = 2;
+static CLASS: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        let c = i as u8;
+        if c.is_ascii_alphabetic() || c == b'_' {
+            t[i] = ID;
+        } else if c.is_ascii_digit() {
+            t[i] = ID | DIGIT;
+        }
+        i += 1;
+    }
+    t
+};
+
+fn keyword(s: &[u8]) -> T {
+    if s.len() > 8 || s.len() < 2 {
+        return if s == b"_" { T::Underscore } else { T::Ident };
+    }
+    match s {
+        b"as" => T::As,
+        b"break" => T::Break,
+        b"const" => T::Const,
+        b"continue" => T::Continue,
+        b"crate" => T::Crate,
+        b"else" => T::Else,
+        b"enum" => T::Enum,
+        b"extern" => T::Extern,
+        b"false" => T::False,
+        b"fn" => T::Fn,
+        b"for" => T::For,
+        b"if" => T::If,
+        b"impl" => T::Impl,
+        b"in" => T::In,
+        b"let" => T::Let,
+        b"loop" => T::Loop,
+        b"match" => T::Match,
+        b"mod" => T::Mod,
+        b"move" => T::Move,
+        b"mut" => T::Mut,
+        b"pub" => T::Pub,
+        b"ref" => T::Ref,
+        b"return" => T::Return,
+        b"self" => T::SelfLower,
+        b"Self" => T::SelfUpper,
+        b"static" => T::Static,
+        b"struct" => T::Struct,
+        b"super" => T::Super,
+        b"trait" => T::Trait,
+        b"true" => T::True,
+        b"type" => T::Type,
+        b"unsafe" => T::Unsafe,
+        b"use" => T::Use,
+        b"where" => T::Where,
+        b"while" => T::While,
+        b"async" => T::Async,
+        b"await" => T::Await,
+        b"dyn" => T::Dyn,
+        _ => T::Ident,
+    }
+}
+
+struct Lexer<'a> {
+    src: &'a str,
+    b: &'a [u8],
+    pos: usize,
+    out: Tokens,
+    open: Vec<u32>,
+}
+
+type R<X> = Result<X, Error>;
+
+fn err<X>(offset: usize, msg: impl Into<String>) -> R<X> {
+    Err(Error {
+        offset: offset as u32,
+        msg: msg.into(),
+    })
+}
+
+pub fn lex(src: &str) -> R<Tokens> {
+    if src.len() > u32::MAX as usize / 2 {
+        return err(0, "file is too large");
+    }
+    let mut lx = Lexer {
+        src,
+        b: src.as_bytes(),
+        pos: 0,
+        out: Tokens::default(),
+        open: Vec::new(),
+    };
+    let cap = src.len() / 4 + 16;
+    lx.out.kind.reserve(cap);
+    lx.out.flags.reserve(cap);
+    lx.out.start.reserve(cap);
+    lx.out.end.reserve(cap);
+    lx.out.pair.reserve(cap);
+    lx.prologue()?;
+    lx.run()?;
+    Ok(lx.out)
+}
+
+impl<'a> Lexer<'a> {
+    #[inline]
+    fn at(&self, i: usize) -> u8 {
+        self.b.get(i).copied().unwrap_or(0)
+    }
+    fn line_end(&self, from: usize) -> usize {
+        self.b[from..]
+            .iter()
+            .position(|&c| c == b'\n')
+            .map_or(self.b.len(), |n| from + n)
+    }
+
+    /// `#!` 行と frontmatter を読み飛ばす。
+    fn prologue(&mut self) -> R<()> {
+        if self.b.starts_with(b"#!") {
+            // `#![attr]` は属性。間に空白やコメントがあってもよい。
+            let mut rest = self.src[2..].trim_start();
+            while rest.starts_with("//") {
+                rest = rest.split_once('\n').map_or("", |(_, r)| r).trim_start();
+            }
+            if !rest.starts_with('[') && !rest.starts_with("/*") {
+                self.pos = self.line_end(0);
+            }
+        }
+        let mut p = self.pos;
+        while self.at(p).is_ascii_whitespace() {
+            p += 1;
+        }
+        if self.b[p..].starts_with(b"---") && (p == 0 || self.at(p - 1) == b'\n') {
+            let dashes = self.b[p..].iter().take_while(|&&c| c == b'-').count();
+            let fence = &self.src[p..p + dashes];
+            let mut q = self.line_end(p);
+            loop {
+                if q >= self.b.len() {
+                    return err(p, "unclosed frontmatter");
+                }
+                let e = self.line_end(q + 1);
+                if self.src[q + 1..e].trim_end() == fence {
+                    self.pos = e;
+                    break;
+                }
+                q = e;
+            }
+        }
+        self.out.prologue = self.pos as u32;
+        Ok(())
+    }
+
+    #[inline]
+    fn push(&mut self, kind: T, flags: u8, start: usize) {
+        self.out.kind.push(kind);
+        self.out.flags.push(flags);
+        self.out.start.push(start as u32);
+        self.out.end.push(self.pos as u32);
+        self.out.pair.push(0);
+    }
+
+    fn run(&mut self) -> R<()> {
+        loop {
+            // 空白とコメント
+            let mut flags = 0u8;
+            let gap = self.pos;
+            let mut nls = 0u32;
+            loop {
+                match self.at(self.pos) {
+                    b'\n' => {
+                        nls += 1;
+                        self.pos += 1;
+                    }
+                    b' ' | b'\t' | b'\r' | 0x0b | 0x0c => self.pos += 1,
+                    b'/' if matches!(self.at(self.pos + 1), b'/' | b'*') => {
+                        let mut cf = 0;
+                        if nls > 0 || self.pos == 0 {
+                            cf |= NL;
+                        }
+                        if nls > 1 {
+                            cf |= BLANK;
+                        }
+                        nls = 0;
+                        self.comment(cf)?;
+                        flags |= COMMENT;
+                    }
+                    0xc2 | 0xe2 => {
+                        // U+0085, U+200E, U+200F, U+2028, U+2029
+                        let c = self.src[self.pos..].chars().next().unwrap();
+                        if matches!(
+                            c,
+                            '\u{85}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
+                        ) {
+                            self.pos += c.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            if nls > 0 {
+                flags |= NL;
+            }
+            if nls > 1 {
+                flags |= BLANK;
+            }
+            if gap == self.pos
+                && let Some(f) = self.out.flags.last_mut()
+            {
+                *f |= JOINT;
+            }
+            if self.pos >= self.b.len() {
+                self.push(T::Eof, flags, self.pos);
+                if let Some(&o) = self.open.last() {
+                    return err(self.out.start[o as usize] as usize, "unclosed delimiter");
+                }
+                return Ok(());
+            }
+            self.token(flags)?;
+        }
+    }
+
+    fn comment(&mut self, flags: u8) -> R<()> {
+        let start = self.pos;
+        let block = self.at(start + 1) == b'*';
+        let kind;
+        if block {
+            let mut depth = 1;
+            let mut p = start + 2;
+            while depth > 0 {
+                if p >= self.b.len() {
+                    return err(start, "unterminated block comment");
+                }
+                match (self.b[p], self.at(p + 1)) {
+                    (b'*', b'/') => {
+                        depth -= 1;
+                        p += 2;
+                    }
+                    (b'/', b'*') => {
+                        depth += 1;
+                        p += 2;
+                    }
+                    _ => p += 1,
+                }
+            }
+            self.pos = p;
+            kind = match (self.at(start + 2), self.at(start + 3)) {
+                (b'!', _) => CommentKind::InnerDoc,
+                (b'*', n) if n != b'*' && p - start > 4 => CommentKind::OuterDoc,
+                _ => CommentKind::Block,
+            };
+        } else {
+            self.pos = self.line_end(start);
+            if self.pos < self.b.len() && self.b[self.pos - 1] == b'\r' {
+                self.pos -= 1;
+            }
+            kind = match (self.at(start + 2), self.at(start + 3)) {
+                (b'!', _) => CommentKind::InnerDoc,
+                (b'/', n) if n != b'/' => CommentKind::OuterDoc,
+                _ => CommentKind::Line,
+            };
+        }
+        self.out.comments.push(Comment {
+            start: start as u32,
+            end: self.pos as u32,
+            before: self.out.kind.len() as u32,
+            kind,
+            block,
+            flags,
+        });
+        Ok(())
+    }
+
+    #[inline]
+    fn eat_ident(&mut self) {
+        loop {
+            let c = self.at(self.pos);
+            if CLASS[c as usize] & ID != 0 {
+                self.pos += 1;
+            } else if c >= 0x80 {
+                let ch = self.src[self.pos..].chars().next().unwrap();
+                if !is_ident_continue(ch) {
+                    break;
+                }
+                self.pos += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn token(&mut self, flags: u8) -> R<()> {
+        let s = self.pos;
+        let c = self.b[s];
+        let kind = match c {
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => return self.ident(flags),
+            b'0'..=b'9' => {
+                let k = self.number();
+                let n = self.out.kind.len();
+                // `x.0. await` の `0.` は小数ではない
+                let field = k == T::Float
+                    && self.b[self.pos - 1] == b'.'
+                    && n > 1
+                    && self.out.kind[n - 1] == T::Dot
+                    && self.out.kind[n - 2] != T::Dot;
+                if field {
+                    self.pos -= 1;
+                    T::Int
+                } else {
+                    k
+                }
+            }
+            b'"' => {
+                self.string(s, b'"')?;
+                T::Str
+            }
+            b'\'' => self.quote()?,
+            b'$' => {
+                self.pos += 1;
+                let n = self.at(self.pos);
+                if CLASS[n as usize] & (ID | DIGIT) == ID || n >= 0x80 {
+                    self.eat_ident();
+                    T::MacroVar
+                } else {
+                    T::Dollar
+                }
+            }
+            b'(' | b'[' | b'{' => {
+                self.pos += 1;
+                self.open.push(self.out.kind.len() as u32);
+                match c {
+                    b'(' => T::LParen,
+                    b'[' => T::LBrack,
+                    _ => T::LBrace,
+                }
+            }
+            b')' | b']' | b'}' => {
+                self.pos += 1;
+                let (open, kind) = match c {
+                    b')' => (T::LParen, T::RParen),
+                    b']' => (T::LBrack, T::RBrack),
+                    _ => (T::LBrace, T::RBrace),
+                };
+                let Some(o) = self.open.pop() else {
+                    return err(s, format!("unexpected closing delimiter `{}`", c as char));
+                };
+                if self.out.kind[o as usize] != open {
+                    return err(s, format!("mismatched closing delimiter `{}`", c as char));
+                }
+                let me = self.out.kind.len() as u32;
+                self.push(kind, flags, s);
+                self.out.pair[me as usize] = o;
+                self.out.pair[o as usize] = me;
+                return Ok(());
+            }
+            _ if c >= 0x80 => return self.ident(flags),
+            _ => {
+                self.pos += 1;
+                match c {
+                    b';' => T::Semi,
+                    b',' => T::Comma,
+                    b'.' => T::Dot,
+                    b':' => T::Colon,
+                    b'=' => T::Eq,
+                    b'!' => T::Bang,
+                    b'<' => T::Lt,
+                    b'>' => T::Gt,
+                    b'-' => T::Minus,
+                    b'+' => T::Plus,
+                    b'*' => T::Star,
+                    b'/' => T::Slash,
+                    b'%' => T::Percent,
+                    b'^' => T::Caret,
+                    b'&' => T::Amp,
+                    b'|' => T::Pipe,
+                    b'@' => T::At,
+                    b'#' => T::Hash,
+                    b'?' => T::Question,
+                    b'~' => T::Tilde,
+                    b'\\' => T::Backslash,
+                    _ => return err(s, format!("unknown start of token: {:?}", c as char)),
+                }
+            }
+        };
+        self.push(kind, flags, s);
+        Ok(())
+    }
+
+    fn ident(&mut self, flags: u8) -> R<()> {
+        let s = self.pos;
+        if self.b[s] >= 0x80 {
+            let ch = self.src[s..].chars().next().unwrap();
+            // 絵文字などの不正な識別子は rustc と同じく拒む。
+            if !is_ident_start(ch) {
+                return err(s, format!("unknown start of token: {ch:?}"));
+            }
+        }
+        self.eat_ident();
+        let word = &self.b[s..self.pos];
+        let next = self.at(self.pos);
+        let mut kind = None;
+        if matches!(next, b'"' | b'\'' | b'#') {
+            kind = match (word, next) {
+                (b"r" | b"br" | b"cr", b'"' | b'#') => self.raw(s)?,
+                (b"b" | b"c", b'"') => {
+                    self.string(self.pos, b'"')?;
+                    Some(T::Str)
+                }
+                (b"b", b'\'') => {
+                    self.string(self.pos, b'\'')?;
+                    Some(T::Char)
+                }
+                _ => None,
+            };
+            if matches!(kind, Some(T::Str | T::RawStr | T::Char)) {
+                self.suffix();
+            }
+        }
+        let kind = kind.unwrap_or_else(|| keyword(word));
+        self.push(kind, flags, s);
+        Ok(())
+    }
+
+    /// `r` の後。raw 文字列か raw 識別子。どちらでもなければ None。
+    fn raw(&mut self, s: usize) -> R<Option<T>> {
+        let hashes = self.b[self.pos..]
+            .iter()
+            .take_while(|&&c| c == b'#')
+            .count();
+        let q = self.pos + hashes;
+        if self.at(q) != b'"' {
+            if hashes == 1 && self.pos - s == 1 {
+                let ch = self.src[q..].chars().next().unwrap_or(' ');
+                if is_ident_start(ch) {
+                    self.pos = q;
+                    self.eat_ident();
+                    return Ok(Some(T::RawIdent));
+                }
+            }
+            return Ok(None);
+        }
+        let mut p = q + 1;
+        loop {
+            match self.b[p..].iter().position(|&c| c == b'"') {
+                None => return err(s, "unterminated raw string"),
+                Some(n) => {
+                    p += n + 1;
+                    if self.b[p..]
+                        .iter()
+                        .take(hashes)
+                        .filter(|&&c| c == b'#')
+                        .count()
+                        == hashes
+                    {
+                        self.pos = p + hashes;
+                        return Ok(Some(T::RawStr));
+                    }
+                }
+            }
+        }
+    }
+
+    fn suffix(&mut self) {
+        if CLASS[self.at(self.pos) as usize] & (ID | DIGIT) == ID {
+            self.eat_ident();
+        }
+    }
+
+    /// `open` は開き引用符の位置。
+    fn string(&mut self, open: usize, quote: u8) -> R<()> {
+        let mut p = open + 1;
+        loop {
+            match self.at(p) {
+                b'\\' => p += 2,
+                c if c == quote && p < self.b.len() => {
+                    self.pos = p + 1;
+                    self.suffix();
+                    return Ok(());
+                }
+                _ if p >= self.b.len() => break,
+                _ => p += 1,
+            }
+        }
+        err(
+            open,
+            if quote == b'"' {
+                "unterminated string"
+            } else {
+                "unterminated character literal"
+            },
+        )
+    }
+
+    /// 文字リテラルかライフタイム。
+    fn quote(&mut self) -> R<T> {
+        let s = self.pos;
+        let mut it = self.src[s + 1..].chars();
+        let c1 = it.next().unwrap_or('\0');
+        let c2 = it.next().unwrap_or('\0');
+        if c1 != '\\' && c2 != '\'' && (is_ident_start(c1) || c1.is_ascii_digit()) {
+            self.pos = s + 1;
+            self.eat_ident();
+            // `'r#name`
+            if &self.b[s + 1..self.pos] == b"r"
+                && self.at(self.pos) == b'#'
+                && (CLASS[self.at(self.pos + 1) as usize] & ID != 0
+                    || self.at(self.pos + 1) >= 0x80)
+            {
+                self.pos += 1;
+                self.eat_ident();
+            }
+            if self.at(self.pos) != b'\'' {
+                return Ok(T::Lifetime);
+            }
+            // 結合文字を含む文字リテラル
+            self.pos += 1;
+            return Ok(T::Char);
+        }
+        if c1 == '\'' {
+            return err(s, "empty character literal");
+        }
+        self.string(s, b'\'')?;
+        Ok(T::Char)
+    }
+
+    fn digits(&mut self) {
+        while CLASS[self.at(self.pos) as usize] & DIGIT != 0 || self.at(self.pos) == b'_' {
+            self.pos += 1;
+        }
+    }
+
+    fn number(&mut self) -> T {
+        let s = self.pos;
+        if self.b[s] == b'0' && matches!(self.at(s + 1), b'x' | b'o' | b'b') {
+            self.eat_ident();
+            return T::Int;
+        }
+        self.digits();
+        let mut kind = T::Int;
+        if self.at(self.pos) == b'.' {
+            let n = self.at(self.pos + 1);
+            // `1..2`、`1.foo()` は整数。`1.` は浮動小数。
+            if n != b'.' && (CLASS[n as usize] & (ID | DIGIT)) != ID && n < 0x80 {
+                kind = T::Float;
+                self.pos += 1;
+                self.digits();
+            }
+        }
+        if matches!(self.at(self.pos), b'e' | b'E') {
+            let mut p = self.pos + 1;
+            if matches!(self.at(p), b'+' | b'-') {
+                p += 1;
+            }
+            while self.at(p) == b'_' {
+                p += 1;
+            }
+            if self.at(p).is_ascii_digit() {
+                kind = T::Float;
+                self.pos = p;
+                self.digits();
+            }
+        }
+        self.eat_ident();
+        kind
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use T::*;
+
+    fn kinds(s: &str) -> Vec<T> {
+        let mut k = lex(s).unwrap().kind;
+        assert_eq!(k.pop(), Some(Eof));
+        k
+    }
+
+    #[test]
+    fn quotes() {
+        assert_eq!(
+            kinds(r"'a 'a' '\'' b'\\' '_ '1' ' '"),
+            [Lifetime, Char, Char, Char, Lifetime, Char, Char]
+        );
+        assert_eq!(kinds("'r#abc"), [Lifetime]);
+    }
+    #[test]
+    fn raws() {
+        assert_eq!(
+            kinds(r###"r"a" r#"a"b"# br##"x"#"## r#fn c"a" b"\"""###),
+            [RawStr, RawStr, RawStr, RawIdent, Str, Str]
+        );
+    }
+    #[test]
+    fn numbers() {
+        assert_eq!(
+            kinds("1.0 1. 1..2 1.a 0x1f 1e-3f64 1u8"),
+            [
+                Float, Float, Int, Dot, Dot, Int, Int, Dot, Ident, Int, Float, Int
+            ]
+        );
+    }
+    #[test]
+    fn comments() {
+        let t = lex("a /* /* */ */ b // c\n\n/// d\nc /**/").unwrap();
+        assert_eq!(t.kind, [Ident, Ident, Ident, Eof]);
+        let k: Vec<_> = t.comments.iter().map(|c| (c.kind, c.before)).collect();
+        use CommentKind::*;
+        assert_eq!(k, [(Block, 1), (Line, 2), (OuterDoc, 2), (Block, 3)]);
+    }
+    #[test]
+    fn errors() {
+        for s in ["(", ")", "(]", "\"", "/*", "r#\"", "'"] {
+            assert!(lex(s).is_err(), "{s}");
+        }
+    }
+}

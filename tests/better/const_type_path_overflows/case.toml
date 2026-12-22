@@ -1,0 +1,5 @@
+principle = "fit-width"
+reason = "rustfmt は ` =` の分を数え忘れ、32 桁にはみ出す。外側から順に、型を次の行へ送り、次に型引数を開けば 30 桁に収まる。"
+
+[config]
+max_width = 30

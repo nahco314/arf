@@ -1,0 +1,2 @@
+principle = "never-give-up"
+reason = "中身がコメントだけの括弧を、rustfmt は入力のまま出力する。中身のある呼び出しやブロックと同じように字下げできる。"

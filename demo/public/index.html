@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>arf</title>
+<style>
+:root { color-scheme: light dark; --bg: light-dark(#fbfaf8, #17181a); --panel: light-dark(#fff, #1e2023); --line: light-dark(#dedad3, #34373c); --fg: light-dark(#23211e, #e5e3df); --dim: light-dark(#746f66, #97948d); --accent: light-dark(#b4451f, #f08a62); }
+* { box-sizing: border-box; }
+body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+h1 { font-size: 18px; margin: 0; }
+label { color: var(--dim); font-size: 13px; }
+select, button, input { font: inherit; font-size: 16px; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; }
+input { width: 5em; }
+#status { margin-left: auto; font-size: 13px; color: var(--dim); font-variant-numeric: tabular-nums; }
+#status.error { color: var(--accent); }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; }
+section { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+section + section { border-left: 1px solid var(--line); }
+h2 { font-size: 13px; font-weight: 500; color: var(--dim); margin: 0; padding: 6px 14px; display: flex; justify-content: space-between; align-items: center; min-height: 48px; }
+textarea, pre { flex: 1; min-height: 0; margin: 0; padding: 10px 14px; border: 0; border-top: 1px solid var(--line); outline-offset: -2px; background: var(--panel); color: var(--fg); font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 4; overflow: auto; resize: none; white-space: pre; }
+textarea { font-size: 16px; }
+@media (min-width: 800px) { textarea { font-size: 13px; } }
+@media (max-width: 799px) { main { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } section + section { border-left: 0; border-top: 1px solid var(--line); } #status { margin-left: 0; width: 100%; } }
+</style>
+<header>
+  <h1>arf</h1>
+  <label>スタイル <select id="style"><option>2024<option>2021</select></label>
+  <label>幅 <input id="width" type="number" value="100" min="20" max="400" inputmode="numeric"></label>
+  <span id="status" role="status">読み込み中…</span>
+</header>
+<main>
+  <section><h2><span>入力（端末の中だけで処理されます）</span></h2><textarea id="in" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="入力"></textarea></section>
+  <section><h2><span>整形結果</span><button id="copy">コピー</button></h2><pre id="out" tabindex="0"></pre></section>
+</main>
+<script type="module">
+const $ = id => document.getElementById(id);
+$("in").value = `use std::{fmt, collections::HashMap}; use std::io::{self, Read};
+#[derive(Debug)] #[derive(Clone)]
+struct Config{ name:String, verbose:bool, }
+
+fn build() -> Command {
+    // rustfmt は、折れない長い文字列が 1 つあるとこのチェーン全体の整形をやめます
+    Command::new("arf").version("0.1.0").about("A formatter that keeps going even when a single string literal is much longer than the line width allows").arg(Arg::new("check").long("check")
+        .help("Only check")).arg(Arg::new("path"))
+}
+
+fn main() -> io::Result<()> {
+    let mut counts:HashMap<String,usize>=HashMap::new();
+    let mut text=String::new(); io::stdin().read_to_string(&mut text)?;
+    for w in text.split_whitespace().map(|w| w.trim_matches(|c:char| !c.is_alphanumeric()).to_lowercase()).filter(|w| !w.is_empty()) { *counts.entry(w).or_insert(0)+=1; }
+    let longest = match counts.iter().max_by_key(|(w,_)| w.len()) { Some((w,n)) if *n>1 => format!("{w} x{n}"), Some((w,_)) => w.clone(), None => return Ok(()) };
+    println!("{} words, longest {}",counts.len(),longest); Ok(())
+}
+`;
+const enc = new TextEncoder(), dec = new TextDecoder();
+const load = async () => (await WebAssembly.instantiateStreaming(fetch("arf.wasm"))).instance.exports;
+let x;
+function format(config, src) {
+  const b = enc.encode(config + "\n" + src), p = x.alloc(b.length);
+  new Uint8Array(x.memory.buffer, p, b.length).set(b);
+  const r = x.format(p, b.length);
+  x.dealloc(p, b.length);
+  const at = Number(r & 0xffffffffn), len = Number(r >> 32n);
+  const o = new Uint8Array(x.memory.buffer, at, len).slice();
+  x.dealloc(at, len);
+  return { ok: o[0] === 0, text: dec.decode(o.subarray(1)) };
+}
+function status(text, error) { $("status").textContent = text; $("status").className = error ? "error" : ""; }
+async function run() {
+  const src = $("in").value;
+  const width = Math.min(400, Math.max(20, +$("width").value || 100));
+  const t = performance.now();
+  let r;
+  try { r = format(`edition=2024,style_edition=${$("style").value},max_width=${width}`, src); }
+  catch { x = await load(); return status("内部エラー（入力はそのままです）", true); }
+  const ms = performance.now() - t;
+  if (r.ok) { $("out").textContent = r.text; return status(`${r.text.split("\n").length - 1} 行を ${ms < 0.1 ? "0.1 ms 未満" : ms.toFixed(1) + " ms"} で整形`); }
+  const [at, msg] = r.text.split("\n");
+  const head = dec.decode(enc.encode(src).subarray(0, +at)).split("\n");
+  status(`${head.length} 行 ${head.at(-1).length + 1} 桁: ${msg}`, true);
+}
+x = await load();
+for (const id of ["in", "style", "width"]) $(id).addEventListener("input", run);
+$("copy").onclick = async () => { await navigator.clipboard.writeText($("out").textContent); $("copy").textContent = "コピーしました"; setTimeout(() => $("copy").textContent = "コピー", 1200); };
+run();
+</script>
+</html>

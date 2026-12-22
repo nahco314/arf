@@ -1,0 +1,6 @@
+principle = "fit-width"
+reason = "rustfmt の `>::D<…> =` の行は 32 桁で、上限の 30 を超える（` =` の分を数え忘れている）。型引数を順に開けば収まる。"
+source = "my-fmt の format.rs（test_simple_4）"
+
+[config]
+max_width = 30

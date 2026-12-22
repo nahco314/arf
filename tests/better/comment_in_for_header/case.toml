@@ -1,0 +1,6 @@
+principle = "never-give-up"
+reason = "コメントがあるだけで、rustfmt はループ全体を入力のまま出力する。コメントを除いた形は rustfmt の整形結果と同じ。"
+
+[witness]
+" /* a */" = ""
+"/* b */ " = ""

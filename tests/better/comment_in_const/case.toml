@@ -1,0 +1,6 @@
+principle = "keep-content"
+reason = "rustfmt は `:` を 2 つ出力し、構文エラーになるコードに変えてしまう。"
+
+[witness]
+"/* a */ " = ""
+"/* b */ " = ""

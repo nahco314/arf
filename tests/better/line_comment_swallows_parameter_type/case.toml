@@ -1,0 +1,2 @@
+principle = "keep-content"
+reason = "rustfmt は改行を消して型をコメントの中に入れてしまい、コンパイルできないコードを出力する。"

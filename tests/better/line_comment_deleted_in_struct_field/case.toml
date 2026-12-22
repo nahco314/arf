@@ -1,0 +1,5 @@
+principle = "keep-content"
+reason = "rustfmt はこのコメントを黙って削除する。行コメントなので、型は次の行に置くしかない。"
+
+[witness]
+" // in seconds\n        " = " "

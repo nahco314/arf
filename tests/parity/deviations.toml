@@ -1,0 +1,9 @@
+# parity で見つかった差分の塊の分類。書き方は docs/testing.md の「差分の分類」。
+#
+# [[deviation]]
+# kind = "intended"               # intended（意図した違い）| fix（直すべき違い）
+# principle = "outside-in"        # intended のとき必須。better/principles.toml の名前
+# reason = "……"                    # 必須
+# file = "ripgrep/crates/…"       # 省略するとすべてのファイルに当てはまる
+# rustfmt = """…"""               # 差分の塊の rustfmt 側。正規表現なら rustfmt_re
+# arf = """…"""                   # 差分の塊の arf 側。正規表現なら arf_re
