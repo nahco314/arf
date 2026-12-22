@@ -88,7 +88,11 @@ fn reads_back(src: &str, t: &Tokens, p: &Printed) -> Result<(), Error> {
     let out = p.text.as_bytes();
     let mut comments = p.comments.iter();
     let mut pos = 0;
-    for &i in &p.toks {
+    let mut k = 0;
+    // Where the output is like the input: the range in the input, and the distance.
+    let mut same = (0..0, 0);
+    while let Some(&i) = p.toks.get(k) {
+        k += 1;
         if i == u32::MAX {
             // Added punctuation. It is skipped below, where nothing else is allowed.
             continue;
@@ -115,6 +119,45 @@ fn reads_back(src: &str, t: &Tokens, p: &Printed) -> Result<(), Error> {
         if pos != end && i > 0 && t.is_glued(i - 1) {
             return fail(t.start[i as usize], "an operator was split");
         }
+        // Usually the output goes on like the input. The same bytes, read from the start of the same
+        // token, are the same tokens and comments.
+        let at = t.start[i as usize] as usize;
+        let shift = at.wrapping_sub(pos);
+        if !same.0.contains(&at) || same.1 != shift {
+            let n = common(&out[pos..], &src.as_bytes()[at..]);
+            same = (at..at + n, shift);
+        }
+        let (mut last, mut next) = (i as usize, k);
+        for j in i as usize + 1..t.len() {
+            // `merges` looks at two more bytes.
+            if t.end[j] as usize + 2 > same.0.end {
+                break;
+            }
+            while p.toks.get(next) == Some(&u32::MAX) {
+                next += 1;
+            }
+            if p.toks.get(next) == Some(&(j as u32)) {
+                next += 1;
+                (last, k) = (j, next);
+            } else if !optional(t.kind[j]) {
+                break;
+            }
+        }
+        if last > i as usize {
+            let mut passed = t.comments.partition_point(|c| c.before <= i);
+            while t
+                .comments
+                .get(passed)
+                .is_some_and(|c| c.before as usize <= last)
+            {
+                if comments.next() != Some(&(passed as u32)) {
+                    return fail(t.comments[passed].start, "a comment was swallowed");
+                }
+                passed += 1;
+            }
+            pos += t.end[last] as usize - at;
+            continue;
+        }
         pos += len;
         if let Some(&next) = out.get(pos)
             && !matches!(next, b' ' | b'\n' | b',' | b';' | b'(' | b')')
@@ -136,6 +179,18 @@ fn reads_back(src: &str, t: &Tokens, p: &Printed) -> Result<(), Error> {
         Some(&c) => fail(t.comments[c as usize].start, "a comment was swallowed"),
         None => Ok(()),
     }
+}
+
+/// Length of the common start.
+fn common(a: &[u8], b: &[u8]) -> usize {
+    const N: usize = 32;
+    let (x, y) = (a.chunks_exact(N), b.chunks_exact(N));
+    let n = N * x.zip(y).take_while(|(x, y)| x == y).count();
+    n + a[n..]
+        .iter()
+        .zip(&b[n..])
+        .take_while(|(x, y)| x == y)
+        .count()
 }
 
 /// Length of `want` at the start of `out`. Text moved within a CRLF file may lose `\r`.
