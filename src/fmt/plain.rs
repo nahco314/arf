@@ -376,12 +376,12 @@ impl Fmt<'_> {
                 Colon => !self.is_triple_colon(i, hi),
                 Comma | LParen | RParen | LBrack | RBrack | RBrace | Amp | Mut | Ref | Dot
                 | Minus | At | Int | Char | True | False | T::Eq => true,
-                // A leading `|` is dropped.
+                // A leading `|` is dropped, and the default spacing is wrong after `0..`.
                 Pipe => {
                     i > lo
                         && !matches!(
                             self.tk(i - 1),
-                            LParen | LBrack | LBrace | Comma | Colon | Amp | At | Pipe
+                            LParen | LBrack | LBrace | Comma | Colon | Amp | At | Pipe | Dot
                         )
                 }
                 LBrace => {

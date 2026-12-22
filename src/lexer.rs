@@ -545,10 +545,12 @@ impl<'a> Lexer<'a> {
     #[inline]
     fn eat_ident(&mut self) {
         loop {
-            let c = self.at(self.pos);
-            if CLASS[c as usize] & ID != 0 {
-                self.pos += 1;
-            } else if c >= 0x80 {
+            let n = self.b[self.pos..]
+                .iter()
+                .take_while(|&&c| CLASS[c as usize] & ID != 0)
+                .count();
+            self.pos += n;
+            if self.at(self.pos) >= 0x80 {
                 let ch = self.src[self.pos..].chars().next().unwrap();
                 if !is_ident_continue(ch) {
                     break;

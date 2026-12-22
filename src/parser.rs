@@ -4,7 +4,7 @@
 //! It does not build the tree directly. It emits events, which are then turned into an array in
 //! preorder. For left recursion, `precede` inserts a parent afterwards.
 
-use crate::lexer::{Error, JOINT, T, Tokens};
+use crate::lexer::{Error, JOINT, T, Token, Tokens};
 use crate::tree::{N, Node, Tree};
 use std::collections::HashMap;
 
@@ -48,9 +48,9 @@ pub struct Buffers {
 struct Parser<'a> {
     src: &'a str,
     t: &'a Tokens,
+    /// The range to read. Only shorter while reading macro arguments.
+    list: &'a [Token],
     p: u32,
-    /// End of the range to read. Only smaller while reading macro arguments.
-    end: u32,
     ev: Vec<Event>,
     depth: u32,
     macros: HashMap<u32, MacroResult>,
@@ -67,12 +67,11 @@ pub fn parse_into(src: &str, t: &Tokens, buf: &mut Buffers, tree: &mut Tree) -> 
     let mut ev = std::mem::take(&mut buf.events);
     ev.clear();
     ev.reserve(t.len() * 2);
-    let end = t.len() as u32 - 1;
     let mut p = Parser {
         src,
         t,
+        list: &t.list[..t.len() - 1],
         p: 0,
-        end,
         ev,
         depth: 0,
         macros: HashMap::new(),
@@ -183,12 +182,9 @@ impl<'a> Parser<'a> {
     // ---- Basics ----
     #[inline]
     fn nth(&self, n: u32) -> T {
-        let i = self.p + n;
-        if i >= self.end {
-            T::Eof
-        } else {
-            self.t.list[i as usize].kind
-        }
+        self.list
+            .get((self.p + n) as usize)
+            .map_or(T::Eof, |t| t.kind)
     }
     #[inline]
     fn cur(&self) -> T {
@@ -213,7 +209,7 @@ impl<'a> Parser<'a> {
         self.t.list[(self.p + n) as usize].flags & JOINT != 0
     }
     fn text(&self, n: u32) -> &'a str {
-        if self.p + n >= self.end {
+        if (self.p + n) as usize >= self.list.len() {
             ""
         } else {
             self.t.text(self.src, self.p + n)
@@ -247,11 +243,12 @@ impl<'a> Parser<'a> {
     #[cold]
     fn err<X>(&self, msg: &str) -> R<X> {
         let i = self.p.min(self.t.len() as u32 - 1);
-        let found = if self.p >= self.end && self.t.list[i as usize].kind == T::Eof {
-            "end of file".to_string()
-        } else {
-            format!("`{}`", self.t.text(self.src, i))
-        };
+        let found =
+            if self.p as usize >= self.list.len() && self.t.list[i as usize].kind == T::Eof {
+                "end of file".to_string()
+            } else {
+                format!("`{}`", self.t.text(self.src, i))
+            };
         Err(Error {
             offset: self.t.list[i as usize].start,
             msg: format!("expected {msg}, found {found}"),
@@ -1858,35 +1855,18 @@ impl<'a> Parser<'a> {
     /// Can the next statement follow without a semicolon?
     fn expr_stmt(&mut self) -> R<bool> {
         let lo = self.p;
-        self.expr(STMT)?;
+        let d = self.nested(|p| p.expr_bp(0, STMT))?;
         let last = self.t.list[self.p as usize - 1].kind;
         if last != T::RBrace {
             // `foo![..]` and `foo!(..)` need a `;`, but may come last in a macro.
             return Ok(false);
         }
-        Ok(self.block_like_from(lo))
-    }
-    /// Is everything since `lo` one expression that needs no `;`?
-    fn block_like_from(&self, lo: u32) -> bool {
-        // Look at the event of the expression that was closed last.
-        let e = &self.ev[self.ev.len() - 1];
-        match e.kind {
-            N::BlockExpr | N::If | N::Match | N::While | N::Loop | N::For => {}
-            N::MacroCall => {}
-            _ => return false,
-        }
-        // It must start where the statement starts, unlike in `x = if .. {}`.
-        let mut depth = 0i32;
-        for ev in self.ev.iter().rev() {
-            if ev.kind == N::Tombstone {
-                continue;
-            }
-            depth += if ev.link == CLOSE { 1 } else { -1 };
-            if depth == 0 {
-                return ev.tok == lo;
-            }
-        }
-        false
+        // It must start where the statement starts, unlike in `x.match {}`.
+        Ok(self.ev[d.0].tok == lo
+            && matches!(
+                self.ev[d.0].kind,
+                N::BlockExpr | N::If | N::Match | N::While | N::Loop | N::For | N::MacroCall
+            ))
     }
 
     // ---- Expressions ----
@@ -2177,13 +2157,13 @@ impl<'a> Parser<'a> {
             self.token_tree();
             return;
         }
-        let (end0, e0, d0) = (self.end, self.ev.len(), self.depth);
+        let (list0, e0, d0) = (self.list, self.ev.len(), self.depth);
         let close = self.t.list[at as usize].pair;
-        self.end = close;
+        self.list = &self.t.list[..close as usize];
         let m = self.open();
         self.bump();
         let ok = self.macro_args(close).is_ok() && self.p == close;
-        self.end = end0;
+        self.list = list0;
         if ok {
             self.p = close + 1;
             self.close(m, N::MacroArgs);
@@ -2265,7 +2245,7 @@ impl<'a> Parser<'a> {
     /// The body of an arm. Tries items, then statements; otherwise it stays as tokens.
     fn macro_arm_body(&mut self) {
         let (at, close) = (self.p, self.t.list[self.p as usize].pair);
-        let (end0, e0, d0) = (self.end, self.ev.len(), self.depth);
+        let (list0, e0, d0) = (self.list, self.ev.len(), self.depth);
         // `$( … )*` is not Rust syntax
         if self.t.list[at as usize..close as usize]
             .iter()
@@ -2285,11 +2265,11 @@ impl<'a> Parser<'a> {
             }),
         ];
         for (kind, f) in tries {
-            self.end = close;
+            self.list = &self.t.list[..close as usize];
             let m = self.open();
             self.bump();
             let ok = f(self).is_ok() && self.p == close;
-            self.end = end0;
+            self.list = list0;
             if ok {
                 self.p = close + 1;
                 self.close(m, kind);
@@ -2561,8 +2541,8 @@ impl<'a> Parser<'a> {
                     let next = Parser {
                         src: self.src,
                         t: self.t,
+                        list: self.list,
                         p: self.p + 1,
-                        end: self.end,
                         ev: Vec::new(),
                         depth: 0,
                         macros: HashMap::new(),

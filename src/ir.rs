@@ -266,6 +266,11 @@ pub fn width_of(s: &str) -> u32 {
     }
 }
 
+/// The compiler turns this into a comparison of many bytes at once.
+fn newlines(s: &str) -> usize {
+    s.bytes().filter(|&c| c == b'\n').count()
+}
+
 /// Counts East Asian wide characters as 2 columns and combining marks as 0.
 fn char_width(c: char) -> u32 {
     match c as u32 {
@@ -383,18 +388,20 @@ impl<'a> Ir<'a> {
         self.leaf(Kind::Pad(n), n)
     }
     fn text(&mut self, kind: Kind, s: &str) -> D {
-        if !s.contains('\n') {
-            let w = width_of(s);
+        let nls = newlines(s);
+        if nls == 0 {
+            let w = self.width(s);
             return self.leaf(kind, w);
         }
         let first = width_of(s.lines().next().unwrap_or(""));
+        let lines = nls + !s.ends_with('\n') as usize;
         self.add(
             kind,
             Attr {
                 flat: INF,
                 head: first,
                 open: first,
-                lines: s.lines().count().min(u16::MAX as usize) as u16,
+                lines: lines.min(u16::MAX as usize) as u16,
                 can_break: true,
             },
         )
@@ -1041,7 +1048,7 @@ impl Printer {
         self.out.extend_from_slice(s.as_bytes());
         match s.rfind('\n') {
             Some(i) => {
-                self.lines += s.matches('\n').count() as u32;
+                self.lines += newlines(s) as u32;
                 self.line_start = self.out.len() - (s.len() - i - 1);
                 self.col = width_of(&s[i + 1..]);
             }
