@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 96" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="14">
+  <title>Checking 500,000 lines of Rust: arf 38 ms (48× faster), rustfmt 1,819 ms</title>
+  <line x1="84" y1="8" x2="84" y2="88" stroke="#30363d" stroke-width="1"/>
+  <text x="72" y="34" text-anchor="end" font-weight="700" fill="#f0f6fc">arf</text>
+  <rect x="84" y="18" width="12" height="22" rx="3" fill="#ea5c33"/>
+  <text x="106" y="34" font-weight="700" fill="#f0f6fc">38 ms</text>
+  <rect x="156" y="19" width="76" height="20" rx="10" fill="#ea5c33" fill-opacity="0.18"/>
+  <text x="194" y="33" text-anchor="middle" font-size="12" font-weight="600" fill="#ff7a52">48× faster</text>
+  <text x="72" y="72" text-anchor="end" fill="#8b949e">rustfmt</text>
+  <rect x="84" y="56" width="554" height="22" rx="3" fill="#30363d"/>
+  <text x="648" y="72" fill="#8b949e">1,819 ms</text>
+</svg>

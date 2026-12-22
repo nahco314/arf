@@ -1,77 +1,220 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<div align="center">
 
-# arf
+<br>
 
-A fast Rust formatter in rustfmt's style that does not give up on hard code.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+  <img src="assets/logo-light.svg" width="190" alt="arf.">
+</picture>
 
-[Try it in your browser](https://arf-demo-0da87827.nahco3-ta.workers.dev) (the formatter runs locally, as wasm)
+<br><br>
+
+**The Rust formatter that never gives up.**
+
+`rustfmt`'s style in O(n) time — 48× faster, zero dependencies, and your comments survive.
+
+[**Try in Browser (WASM)**](https://arf-demo-0da87827.nahco3-ta.workers.dev) · [Install](#install) · [Switch from rustfmt](#switch-from-rustfmt) · [Benchmarks](#benchmarks) · [Design](docs/design.md)
+
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/bench-dark.svg">
+  <img src="assets/bench-light.svg" width="720" alt="Bar chart: arf takes 38 ms (48× faster), rustfmt takes 1,819 ms">
+</picture>
+
+<sub><code>--check</code> on 1,091 files (500,000 lines, rust-analyzer) on Apple M4. <code>arf</code> runs in parallel; <code>rustfmt</code> runs single-threaded. <a href="#benchmarks">All benchmarks →</a></sub>
+
+<br><br>
+
+| **38 ms** | **99.90%** | **O(n)** | **0** |
+| :---: | :---: | :---: | :---: |
+| 500k LOC checked (48× faster) | `rustfmt` line parity | guaranteed linear time | dependencies & `unsafe` |
+
+</div>
+
+---
+
+## Where `rustfmt` fails, `arf` finishes
+
+`rustfmt` silently drops comments, turns valid code into compile errors, or bails out on entire statements when a single string overflows. `arf` formats everything around it — and verifies the result before touching disk.
+
+**Input:**
+
+```rust
+fn wait(
+    timeout: // in seconds
+        u32,
+    retries : u32,
+) {
+}
+```
+
+<table>
+<tr>
+<th width="50%" align="left">rustfmt — swallows the type into the comment (won't compile)</th>
+<th width="50%" align="left">arf — fixes spacing, preserves valid code</th>
+</tr>
+<tr>
+<td valign="top">
+
+```rust
+fn wait(timeout: // in seconds u32, retries: u32
+) {
+}
+```
+
+</td>
+<td valign="top">
+
+```rust
+fn wait(
+    timeout: // in seconds
+        u32,
+    retries: u32,
+) {
+}
+```
+
+</td>
+</tr>
+</table>
+
+<details>
+<summary><b>More examples: deleted comments &amp; giving up on long strings</b></summary>
+
+#### 1. `rustfmt` silently deletes inline comments
+
+<table>
+<tr>
+<th width="50%" align="left">Input &amp; arf output</th>
+<th width="50%" align="left">rustfmt output (comments gone)</th>
+</tr>
+<tr>
+<td valign="top">
+
+```rust
+pub struct Retry {
+    pub delay: /* milliseconds */ u64,
+    pub limit: /* 0 = forever */ u32,
+}
+```
+
+</td>
+<td valign="top">
+
+```rust
+pub struct Retry {
+    pub delay: u64,
+    pub limit: u32,
+}
+```
+
+</td>
+</tr>
+</table>
+
+#### 2. `rustfmt` gives up on the whole statement when a string is too long
+
+**Input &amp; `rustfmt` output (untouched):**
+
+```rust
+fn build() -> Command {
+    Command::new("arf").about("A formatter that keeps going even when a single string literal is much longer than the line width").arg(Arg::new("check")   .long("check"))
+}
+```
+
+**`arf` output:**
+
+```rust
+fn build() -> Command {
+    Command::new("arf")
+        .about(
+            "A formatter that keeps going even when a single string literal is much longer than the line width",
+        )
+        .arg(Arg::new("check").long("check"))
+}
+```
+
+</details>
+
+Every deliberate divergence from `rustfmt` is backed by explicit principles and test cases in [`tests/better`](tests/better).
 
 ## Why arf
 
-- **Fast.** `--check` on 1,091 files (500,000 lines) takes 38 ms; rustfmt takes 1.8 s. Deep nesting does not slow it down.
-- **Never gives up.** A long string literal or a comment in an odd place makes rustfmt leave whole statements unformatted. arf formats everything around it.
-- **Never corrupts.** Before writing a file, arf checks that every token and comment is still there. On a syntax error it changes nothing.
-- **Standalone.** No rustc internals and no dependencies. It builds with stable Rust and runs in wasm.
-- **Close to rustfmt.** On 350,000 lines of real code formatted by rustfmt (ripgrep, serde, regex, tokio), 99.90% of lines match.
+- **Fast, with no performance cliffs.** 500,000 lines in **38 ms**. Layout runs in linear time with zero backtracking, so deeply nested code never triggers exponential slowdowns.
+- **Verified before every write.** Before writing any changed file, `arf` checks in memory that every input token and comment is intact and re-lexes identically. On a syntax error, nothing is touched.
+- **Drop-in `rustfmt` compatibility — plus nightly options on stable.** Reads your existing `rustfmt.toml` and matches **99.90%** of lines across `ripgrep`, `serde`, `regex`, and `tokio`. Supports `group_imports`, `imports_granularity`, `ignore`, and `format_code_in_doc_comments` without needing a nightly toolchain.
+- **Standalone by design.** Zero dependencies, zero `unsafe`, and no `rustc` internals. Compiles on stable Rust to a single binary or WebAssembly.
 
 ## Install
 
-Linux and macOS:
-
 ```bash
+# macOS & Linux
 curl -fsSL https://github.com/nahco314/arf/releases/latest/download/install.sh | sh
-```
 
-Windows:
-
-```powershell
+# Windows (PowerShell)
 powershell -c "irm https://github.com/nahco314/arf/releases/latest/download/install.ps1 | iex"
-```
 
-From source (Rust 1.95 or later):
-
-```bash
+# From source (Rust 1.95+)
 cargo install --git https://github.com/nahco314/arf
 ```
 
-## Quick start
+## Usage
+
+Use `cargo arf` anywhere you used `cargo fmt`:
 
 ```bash
-arf format src/              # rewrite in place
-arf format --check src/      # list files that need formatting (exit code 1 if any)
-arf format - < in.rs         # stdin to stdout
-arf format --edition 2021 --config max_width=120 src/
+cargo arf                  # format the current package (or workspace at root)
+cargo arf --all            # format the entire workspace
+cargo arf -p my-crate      # format a specific package
+cargo arf --check          # check formatting in CI (exit 1 on diff)
 ```
 
-Directories are searched for `*.rs` files. `arf format` formats only what you pass and does not follow `mod foo;`. Exit codes are 0 for success, 1 when `--check` finds unformatted files and 2 for errors. See the [CLI reference](docs/cli.md).
-
-## cargo arf
-
-`cargo arf` is the counterpart of `cargo fmt`.
+Or format files, directories, and stdin directly with `arf format`:
 
 ```bash
-cargo arf                  # format the current package
-cargo arf --all            # format the whole workspace
-cargo arf -p my-crate      # format one package
-cargo arf --check          # for CI
+arf format src/            # rewrite *.rs files in place
+arf format --check src/    # list files that need formatting
+arf format - < in.rs       # stdin → stdout
 ```
 
-## Migrating from rustfmt
+`arf format` touches only the paths you pass and does not follow `mod foo;` declarations. See the [CLI reference](docs/cli.md) for all flags and exit codes.
 
-arf reads your `rustfmt.toml`, so most projects need no configuration changes.
+## Switch from rustfmt
 
 ```bash
-arf migrate            # print the migration plan
-arf migrate --write    # apply it
+arf migrate            # preview migration plan & diff size
+arf migrate --write    # apply changes
 ```
 
-Expect a small one-time diff (see [differences from rustfmt](#differences-from-rustfmt)). Settings that arf does not support are ignored with a warning.
+`arf migrate` updates `cargo fmt` / `rustfmt` references across `.github/workflows`, `Makefile` / `justfile`, shell scripts, git hooks (`.husky`, `.git/hooks`, `pre-commit`, `lefthook`), `.cargo/config.toml`, and `.vscode/settings.json` — while telling you upfront how many lines `arf` would format differently and what still needs manual review.
 
-## Editor setup
+## Benchmarks
 
-Every editor that can pipe a buffer through a command can use `arf format -`, or `arf format --stdin-filepath <path>` if it does not start the command in the directory of the file.
+Medians from `bench/run.py` on an Apple M4 (10 cores, plain `cargo build --release`):
 
-**VS Code and other rust-analyzer clients** (`settings.json`):
+| Workload | `arf` | `rustfmt` | Speedup |
+| :--- | ---: | ---: | ---: |
+| Single trivial file (`fn main() { return; }`) | **3.6 ms** | 20.9 ms | **6×** |
+| Single file (~500 lines) | **3.8 ms** | 22.0 ms | **6×** |
+| Single file (~100,000 lines) | **47 ms** | 446 ms | **9×** |
+| `--check` on 1,091 files (500,000 lines) | **38 ms** | 1,819 ms | **48×** |
+| Rewriting 1,091 files (500,000 lines) | **98 ms** | 2,064 ms | **21×** |
+| Chain of 2,000 method calls | **4.8 ms** | 332 ms | **69×** |
+| Function calls nested 500 deep | **4.5 ms** | stopped after 30 s | **>6,600×** |
+
+<sub>`rustfmt` runs on one thread; `arf` parallelizes across files via `std::thread::scope`. On nested chained closures (`foo.bar(aa).baz(|v| ...)`), `rustfmt` takes 5.3 s at depth 10 and >60 s at depth 12; `arf` formats depth 800 in 20.8 ms.</sub>
+
+## Editor setup & Configuration
+
+Most projects need zero config changes — `arf` automatically reads `rustfmt.toml` / `.rustfmt.toml` and detects the edition from `Cargo.toml`.
+
+<details>
+<summary><b>Editor setup (VS Code, Neovim, Helix, Zed)</b></summary>
+
+Any editor that pipes buffers through a formatter can call `arf format -`, or `arf format --stdin-filepath <path>` when the working directory is not the file's directory.
+
+**VS Code / rust-analyzer** (`settings.json`):
 
 ```json
 {
@@ -106,96 +249,70 @@ formatter = { command = "arf", args = ["format", "-"] }
 ```json
 {
   "languages": {
-    "Rust": { "formatter": { "external": { "command": "arf", "arguments": ["format", "--stdin-filepath", "{buffer_path}"] } } }
+    "Rust": {
+      "formatter": {
+        "external": {
+          "command": "arf",
+          "arguments": ["format", "--stdin-filepath", "{buffer_path}"]
+        }
+      }
+    }
   }
 }
 ```
 
-With `-`, the edition and `rustfmt.toml` are looked up from the working directory, and `ignore` does not apply. `--stdin-filepath` uses the path instead.
+</details>
 
-## Configuration
+<details>
+<summary><b>Supported <code>rustfmt.toml</code> options (★ = nightly-only in rustfmt, works on stable in arf)</b></summary>
 
-arf reads `rustfmt.toml` / `.rustfmt.toml`, and `--config` sets the same options (except `ignore`). Names and values are rustfmt's. Options marked ★ are nightly-only in rustfmt.
+Options can also be passed via `--config KEY=VALUE` (except `ignore`). Unsupported options are ignored with a warning.
 
 | Option | Default | Description |
-|---|---|---|
-| `max_width`, `tab_spaces`, `hard_tabs` | 100, 4, false | Line width and indentation |
-| `use_small_heuristics` | `Default` | When short expressions stay on one line. `Max`: whenever they fit the width. `Off`: always break struct literals and `if` |
-| `newline_style` | `Auto` | Line endings: `Unix`, `Windows`, `Native` |
-| `ignore` ★ | none | Files not to format, in `.gitignore` syntax (`*` `?` `**` `!`) |
-| `group_imports` ★ | `Preserve` | `StdExternalCrate` separates `use` declarations into std, external and own crate. `One` puts them in one group |
-| `imports_granularity` ★ | `Preserve` | How `use` declarations are merged: `Crate`, `Module`, `Item`, `One` |
-| `use_field_init_shorthand` | false | Turn `S { a: a }` into `S { a }` |
-| `format_code_in_doc_comments` ★ | false | Also format code in doc comments |
-| `edition`, `style_edition` | see below | Syntax and style version |
+| :--- | :--- | :--- |
+| `max_width`, `tab_spaces`, `hard_tabs` | `100`, `4`, `false` | Line width and indentation |
+| `use_small_heuristics` | `Default` | Single-line heuristics (`Default`, `Max`, `Off`) |
+| `newline_style` | `Auto` | Line endings (`Auto`, `Unix`, `Windows`, `Native`) |
+| `use_field_init_shorthand` | `false` | Rewrite `S { a: a }` as `S { a }` |
+| `edition`, `style_edition` | auto (`2024`) | Syntax edition and formatting style edition |
+| `ignore` ★ | none | Paths to skip, using `.gitignore` syntax (`*`, `?`, `**`, `!`) |
+| `group_imports` ★ | `Preserve` | Group `use` items (`StdExternalCrate`, `One`, `Preserve`) |
+| `imports_granularity` ★ | `Preserve` | Merge `use` trees (`Crate`, `Module`, `Item`, `One`, `Preserve`) |
+| `format_code_in_doc_comments` ★ | `false` | Format Rust code blocks inside doc comments |
 
-The edition comes from `--edition`, then `Cargo.toml` (including workspace inheritance), then `rustfmt.toml`, and defaults to 2024.
+Edition resolution order: `--edition` → `Cargo.toml` (including workspace inheritance) → `rustfmt.toml` → `2024`.
 
-## Differences from rustfmt
+</details>
 
-rustfmt 1.100.1 fixes none of the whitespace in this code:
+## Under the hood
 
-```rust
-fn build() -> Command {
-    Command::new("arf").about("A formatter that keeps going even when a single string literal is much longer than the line width").arg(Arg::new("check")   .long("check"))
-}
+```text
+source ──▶ lexer ──▶ flat syntax tree ──▶ IR (bottom-up widths) ──▶ linear printer ──▶ token verifier ──▶ file
 ```
 
-arf prints:
+- **Flat data, zero per-node allocations.** Tokens (16 bytes each), comments, and syntax nodes live in contiguous 32-bit indexed arrays; buffers are reused across files per thread.
+- **No backtracking, no `fits` scans.** Each Prettier-style IR node precomputes its static widths once, bottom-up. Every layout decision is O(1) and has no failure state.
+- **Lazy formatting for already-clean code.** One-line constructs that are already formatted stay as `Plain` leaves and only expand if they overflow.
 
-```rust
-fn build() -> Command {
-    Command::new("arf")
-        .about(
-            "A formatter that keeps going even when a single string literal is much longer than the line width",
-        )
-        .arg(Arg::new("check").long("check"))
-}
-```
+Read the full architecture and algorithm write-up in [`docs/design.md`](docs/design.md).
 
-arf also keeps comments that rustfmt deletes, and in some places chooses a layout that fits where rustfmt's overflows. Each deliberate difference has a test case in [tests/better](tests/better); [the design document, 3.8](docs/design.md#38-match-rate-with-rustfmt-and-remaining-differences), summarizes them.
+## Limitations
 
-Limitations:
+- Output is **99.90%** identical to `rustfmt`, not 100%: `arf` uses column-independent attributes instead of greedy backtracking (see [remaining differences](docs/design.md#38-match-rate-with-rustfmt-and-remaining-differences)).
+- Only the `rustfmt.toml` options listed above are supported.
+- `macro` 2.0 definitions and macro invocations whose arguments do not parse as Rust are preserved verbatim.
+- Style edition 2027-specific rules are not yet implemented.
 
-- The output is not identical to rustfmt's. arf approximates some of rustfmt's greedy decisions, such as which level of nested calls to open.
-- Only the options in the table above are supported.
-- Some code is kept as written: `macro` 2.0 definitions, and macro arguments that do not parse as Rust.
-- Rules specific to style edition 2027 are not implemented.
-
-## Benchmarks
-
-Medians from `bench/run.py` on an Apple M4.
-
-| Workload | arf | rustfmt | Ratio |
-|---|---|---|---|
-| one file with only `fn main() { return; }` | 3.6 ms | 20.9 ms | 6x |
-| one file of about 500 lines | 3.8 ms | 22.0 ms | 6x |
-| one file of about 100,000 lines | 47 ms | 446 ms | 9x |
-| `--check` on 1,091 files (500,000 lines) | 38 ms | 1,819 ms | 48x |
-| chain of 2,000 method calls | 4.8 ms | 332 ms | 69x |
-| function calls nested 500 deep | 4.5 ms | stopped after 30 s | |
-
-rustfmt runs on one thread; arf works on files in parallel.
-
-## How it works
-
-A hand-written parser builds a flat syntax tree. The tree becomes a Prettier-style document in which every node knows its widths, computed once, bottom-up. The printer uses them to choose a layout without lookahead or backtracking, so formatting takes linear time and has no way to fail. Before anything is written, the output is checked against the tokens and comments of the input. Details are in [docs/design.md](docs/design.md).
-
-## Development
+## Development & Docs
 
 ```bash
 cargo build --release
-tests/run.py --arf target/release/arf --no-corpus   # quick check
-demo/build.sh && node demo/check.mjs                # wasm build
+tests/run.py --arf target/release/arf --no-corpus   # quick test suite
+demo/build.sh && node demo/check.mjs                # wasm build & check
 ```
 
-The full test suite needs a reference rustfmt and external code; see [docs/testing.md](docs/testing.md).
-
-- [docs/cli.md](docs/cli.md): command-line reference
-- [docs/design.md](docs/design.md): parser and formatting algorithm
-- [docs/testing.md](docs/testing.md): tests and benchmarks
-- [docs/language.md](docs/language.md): survey of implementation languages
+- [CLI reference](docs/cli.md) · [Design & algorithm](docs/design.md) · [Testing & benchmarks](docs/testing.md) · [Language survey](docs/language.md)
 
 ## License
 
-Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option. Unless you state otherwise, any contribution you submit for inclusion is dual licensed as above, without additional terms.
+Dual-licensed under [Apache License 2.0](LICENSE-APACHE) or [MIT License](LICENSE-MIT), at your option.
