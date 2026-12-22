@@ -941,7 +941,8 @@ pub struct Printed {
 }
 
 struct Printer {
-    out: String,
+    /// Bytes, because short words are copied with a fixed length and then cut.
+    out: Vec<u8>,
     /// いまの行の始まり。
     line_start: usize,
     lines: u32,
@@ -962,7 +963,7 @@ impl Printer {
             let n = self.col as usize;
             self.pad(n);
         } else if self.space {
-            self.out.push(' ');
+            self.out.push(b' ');
             self.col += 1;
         }
         self.space = false;
@@ -970,25 +971,43 @@ impl Printer {
     fn pad(&mut self, mut n: usize) {
         if self.hard_tabs && self.tab > 0 {
             for _ in 0..n / self.tab as usize {
-                self.out.push('\t');
+                self.out.push(b'\t');
             }
             n %= self.tab as usize;
         }
-        const S: &str = "                                                                ";
+        const S: &[u8] = b"                                                                ";
         while n > 0 {
             let k = n.min(S.len());
-            self.out.push_str(&S[..k]);
+            self.out.extend_from_slice(&S[..k]);
             n -= k;
         }
     }
+    /// `src[lo..hi]`, which is `w` wide.
+    #[inline]
+    fn copy(&mut self, src: &str, lo: u32, hi: u32, w: u32) {
+        const N: usize = 16;
+        self.lead();
+        let (lo, hi) = (lo as usize, hi as usize);
+        let src = src.as_bytes();
+        if hi - lo <= N
+            && let Some(x) = src[lo..].first_chunk::<N>()
+        {
+            let n = self.out.len() + hi - lo;
+            self.out.extend_from_slice(x);
+            self.out.truncate(n);
+        } else {
+            self.out.extend_from_slice(&src[lo..hi]);
+        }
+        self.col += w;
+    }
     fn put(&mut self, s: &str, w: u32) {
         self.lead();
-        self.out.push_str(s);
+        self.out.extend_from_slice(s.as_bytes());
         self.col += w;
     }
     fn newline(&mut self, ind: u32) {
         // 行末の空白は残さない
-        self.out.push('\n');
+        self.out.push(b'\n');
         self.line_start = self.out.len();
         self.lines += 1;
         self.col = ind;
@@ -1001,7 +1020,7 @@ impl Printer {
     /// 複数行の文字列などを置いた後の桁。
     fn put_multi(&mut self, s: &str) {
         self.lead();
-        self.out.push_str(s);
+        self.out.extend_from_slice(s.as_bytes());
         match s.rfind('\n') {
             Some(i) => {
                 self.lines += s.matches('\n').count() as u32;
@@ -1014,8 +1033,8 @@ impl Printer {
     /// いまの行が、字下げの直後の閉じ括弧だけか。
     fn closes_only(&self, ind: u32) -> bool {
         let line = &self.out[self.line_start..];
-        let t = line.trim_start();
-        t.bytes()
+        let t = line.trim_ascii_start();
+        t.iter()
             .all(|c| matches!(c, b')' | b']' | b'}' | b'?' | b'>' | b' '))
             && self.col.saturating_sub(t.len() as u32) <= ind
     }
@@ -1031,7 +1050,7 @@ impl Printer {
         self.lead();
         let mut it = s.split('\n');
         let first = it.next().unwrap_or("").trim_end();
-        self.out.push_str(first);
+        self.out.extend_from_slice(first.as_bytes());
         self.col += width_of(first);
         // 行の始まりが文字列の中なら触らない
         let mut pos = base + s.find('\n').map_or(s.len(), |i| i + 1);
@@ -1067,7 +1086,7 @@ impl Printer {
             self.newline(0);
             self.at_start = false;
             if keep {
-                self.out.push_str(l.strip_suffix('\r').unwrap_or(l));
+                self.out.extend_from_slice(l.strip_suffix('\r').unwrap_or(l).as_bytes());
                 self.col = width_of(l);
                 continue;
             }
@@ -1079,7 +1098,7 @@ impl Printer {
                 ind + w - min
             };
             self.pad(n as usize);
-            self.out.push_str(t);
+            self.out.extend_from_slice(t.as_bytes());
             self.col = n + width_of(t);
         }
     }
@@ -1089,7 +1108,7 @@ impl Printer {
 pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) -> bool {
     let width = config.max_width;
     let mut p = Printer {
-        out: std::mem::take(&mut out.text),
+        out: std::mem::take(&mut out.text).into_bytes(),
         line_start: 0,
         lines: 0,
         col: 0,
@@ -1135,8 +1154,12 @@ pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) -> bool {
                     break;
                 }
                 p.toks.extend(lo..hi);
-                let r = ir.t.start[lo as usize]..ir.t.end[hi as usize - 1];
-                p.put(&ir.src[r.start as usize..r.end as usize], a.head)
+                p.copy(
+                    ir.src,
+                    ir.t.start[lo as usize],
+                    ir.t.end[hi as usize - 1],
+                    a.head,
+                )
             }
             Kind::Tall(i) => {
                 p.toks.push(i);
@@ -1397,7 +1420,7 @@ pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) -> bool {
                 if p.at_start {
                 } else if p.cur() + 7 > width
                     || (p.lines > marks[m as usize]
-                        && (p.out.ends_with('?') || !p.closes_only(ind)))
+                        && (p.out.ends_with(b"?") || !p.closes_only(ind)))
                 {
                     p.newline(ind);
                 }
@@ -1411,7 +1434,7 @@ pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) -> bool {
         }
     }
     *out = Printed {
-        text: p.out,
+        text: String::from_utf8(p.out).expect("only whole words are copied"),
         toks: p.toks,
         comments: p.comments,
     };
