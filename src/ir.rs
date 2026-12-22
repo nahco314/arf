@@ -216,6 +216,8 @@ pub struct Buffers {
 pub struct Ir<'a> {
     src: &'a str,
     t: &'a Tokens,
+    /// Whether the source is all ASCII, so that widths are lengths.
+    ascii: bool,
     pub kind: Vec<Kind>,
     pub attr: Vec<Attr>,
     kids: Vec<D>,
@@ -305,6 +307,7 @@ impl<'a> Ir<'a> {
         let mut ir = Ir {
             src,
             t,
+            ascii: src.is_ascii(),
             kind,
             attr,
             kids,
@@ -396,11 +399,19 @@ impl<'a> Ir<'a> {
             }
             return d;
         }
-        let w = width_of(s);
+        let w = self.width(s);
         self.leaf(Kind::Toks { lo: i, hi: i + 1 }, w)
     }
+    #[inline]
+    fn width(&self, s: &str) -> u32 {
+        if self.ascii {
+            s.len() as u32
+        } else {
+            width_of(s)
+        }
+    }
     pub fn plain(&mut self, lo: u32, hi: u32) -> D {
-        let w = width_of(self.slice(lo, hi));
+        let w = self.width(self.slice(lo, hi));
         self.leaf(Kind::Plain { lo, hi }, w)
     }
     /// Pushes token `i`. Continues the previous span if the source already has the right
@@ -423,7 +434,7 @@ impl<'a> Ir<'a> {
                 if spaced {
                     self.stack.pop();
                 }
-                let w = spaced as u32 + width_of(self.t.text(self.src, i));
+                let w = spaced as u32 + self.width(self.t.text(self.src, i));
                 let a = &mut self.attr[self.span as usize];
                 for x in [&mut a.flat, &mut a.head, &mut a.open] {
                     *x += w;

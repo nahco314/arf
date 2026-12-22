@@ -116,6 +116,16 @@ fn build(buf: &mut Buffers, nodes: &mut Vec<Node>) {
         if kind == N::Tombstone {
             continue;
         }
+        if link == 0 {
+            stack.push(nodes.len() as u32);
+            nodes.push(Node {
+                kind,
+                lo: tok,
+                hi: tok,
+                size: 1,
+            });
+            continue;
+        }
         chain.push(kind);
         let mut l = link;
         while l != 0 {

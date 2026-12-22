@@ -260,10 +260,17 @@ impl<'a> Lexer<'a> {
         self.b.get(i).copied().unwrap_or(0)
     }
     fn line_end(&self, from: usize) -> usize {
-        self.b[from..]
+        let mut at = from;
+        // The compiler turns this into a comparison of 16 bytes at once.
+        while let Some(x) = self.b.get(at..at + 16)
+            && !x.iter().fold(false, |y, &c| y | (c == b'\n'))
+        {
+            at += 16;
+        }
+        self.b[at..]
             .iter()
             .position(|&c| c == b'\n')
-            .map_or(self.b.len(), |n| from + n)
+            .map_or(self.b.len(), |n| at + n)
     }
 
     /// `#!` 行と frontmatter を読み飛ばす。
@@ -322,6 +329,9 @@ impl<'a> Lexer<'a> {
                     b'\n' => {
                         nls += 1;
                         self.pos += 1;
+                        while self.b[self.pos..].starts_with(b"    ") {
+                            self.pos += 4;
+                        }
                     }
                     b' ' | b'\t' | b'\r' | 0x0b | 0x0c => self.pos += 1,
                     b'/' if matches!(self.at(self.pos + 1), b'/' | b'*') => {
