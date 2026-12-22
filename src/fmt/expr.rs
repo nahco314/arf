@@ -18,7 +18,7 @@ struct ArgList<'x> {
     open: D,
     close: D,
     items: &'x [Id],
-    docs: Vec<D>,
+    docs: Few<D>,
     /// 1 行の幅の上限を課すか。
     capped: bool,
     /// 呼ばれる側の幅。
@@ -31,6 +31,7 @@ struct ArgList<'x> {
     mac: bool,
 }
 
+#[derive(Clone, Copy, Default)]
 struct Seg {
     doc: D,
     name: D,
@@ -68,7 +69,7 @@ impl Fmt<'_> {
             }
             Match if self.is_postfix_match(id) => self.chain(id),
             PathExpr => {
-                let p = self.kids(id)[0];
+                let p = self.inner(id);
                 self.path(p)
             }
             Binary => self.binary(id),
@@ -115,7 +116,7 @@ impl Fmt<'_> {
                 self.ir.seq(&[v, SPACE, a, SPACE, t])
             }
             Paren => {
-                let x = self.kids(id)[0];
+                let x = self.inner(id);
                 if self.k(x) == Paren
                     && !self.has_pending(self.lo(x))
                     && !self.has_pending(self.hi(x))
@@ -140,12 +141,12 @@ impl Fmt<'_> {
             Tuple => {
                 let n = self.tree.get(id);
                 let items = self.kids(id);
-                self.list_expr(id, n.lo, items, 0, None, false)
+                self.list_expr(id, n.lo, &items, 0, None, false)
             }
             Array => {
                 let n = self.tree.get(id);
                 let items = self.kids(id);
-                self.list_expr(id, n.lo, items, 0, None, false)
+                self.list_expr(id, n.lo, &items, 0, None, false)
             }
             StructLit => self.struct_lit(id),
             Closure => self.closure(id),
@@ -181,7 +182,7 @@ impl Fmt<'_> {
     }
 
     // ---- 分類 ----
-    fn inner(&self, id: Id) -> Id {
+    pub(super) fn inner(&self, id: Id) -> Id {
         self.tree.children(id).next().unwrap()
     }
     pub(super) fn strip(&self, mut id: Id) -> Id {
@@ -262,14 +263,14 @@ impl Fmt<'_> {
         &mut self,
         id: Id,
         open: u32,
-        items: Vec<Id>,
+        items: &[Id],
         callee: u32,
         macro_name: Option<&str>,
         in_macro: bool,
     ) -> D {
         let close = self.t.pair[open as usize];
         let o = self.tok(open);
-        if items.is_empty() && !self.list_comments(&items, close) {
+        if items.is_empty() && !self.list_comments(items, close) {
             let c = self.tok(close);
             return self.ir.seq(&[o, c]);
         }
@@ -284,7 +285,7 @@ impl Fmt<'_> {
         } else {
             None
         };
-        let d = if self.list_comments(&items, close) || items.iter().any(|&x| self.has_attr(x)) {
+        let d = if self.list_comments(items, close) || items.iter().any(|&x| self.has_attr(x)) {
             let v = Vert {
                 sep: COMMA,
                 trailing: comma.unwrap_or(true),
@@ -332,7 +333,7 @@ impl Fmt<'_> {
             mac,
         } = a;
         let n = docs.len();
-        let flats: Vec<u32> = docs.iter().map(|&d| self.ir.flat(d)).collect();
+        let flats: Few<u32> = docs.iter().map(|&d| self.ir.flat(d)).collect();
         if n == 1 && !self.is_nested_call(items[0]) {
             capped = false;
         }
@@ -351,8 +352,8 @@ impl Fmt<'_> {
         } else {
             close
         };
-        let one = self.one_line(open, &docs, one_close);
-        let vert = self.brace_list(open, &docs, close, trailing);
+        let one = self.ir.row(open, &docs, one_close);
+        let vert = self.ir.column(open, &docs, close, trailing);
         if whole {
             return vert;
         }
@@ -504,15 +505,15 @@ impl Fmt<'_> {
     }
     fn args(&mut self, id: Id, callee: u32) -> D {
         let items = self.kids(id);
-        self.list_expr(id, self.lo(id), items, callee, None, false)
+        self.list_expr(id, self.lo(id), &items, callee, None, false)
     }
 
     // ---- チェーン ----
     fn chain(&mut self, id: Id) -> D {
-        let mut segs: Vec<Seg> = Vec::new();
+        let mut segs: Few<Seg> = Few::default();
         let mut x = id;
         // 外側から順にほどく。`?` の連なりは手前の要素に付ける。
-        let mut nodes = Vec::new();
+        let mut nodes: Few<(Id, u32, u32)> = Few::default();
         loop {
             let top = x;
             while self.k(x) == N::Try {
@@ -598,16 +599,17 @@ impl Fmt<'_> {
         }
 
         let m = segs.len();
-        let docs: Vec<D> = segs.iter().map(|s| s.doc).collect();
+        let docs: Few<D> = segs.iter().map(|s| s.doc).collect();
         // 根から i 個目の手前までの幅
-        let mut pre = vec![self.ir.flat(root)];
-        for s in &segs {
+        let mut pre = Few::default();
+        pre.push(self.ir.flat(root));
+        for s in segs.iter() {
             let p = (pre[pre.len() - 1] + self.ir.flat(s.before) + self.ir.flat(s.doc)).min(INF);
             pre.push(p);
         }
         let mk = self.ir.mark();
         self.ir.push(root);
-        for s in &segs {
+        for s in segs.iter() {
             self.ir.push(s.before);
             self.ir.push(s.doc);
         }
@@ -646,8 +648,8 @@ impl Fmt<'_> {
                 let mut wide = 0;
                 let args = self
                     .child(nodes[0].0, N::Args)
-                    .map_or(Vec::new(), |a| self.kids(a));
-                for &x in &args {
+                    .map_or(Few::default(), |a| self.kids(a));
+                for &x in args.iter() {
                     let x = self.node(x);
                     wide = wide.max(self.ir.flat(x));
                 }
@@ -684,7 +686,7 @@ impl Fmt<'_> {
             Call | MacroCall | Array | StructLit | If | Match | BlockExpr | Loop | For | While
         );
         // 根が短ければ、同じ行に寄せる
-        let mut made: Vec<(usize, D)> = Vec::new();
+        let mut made: Few<(usize, D)> = Few::default();
         let mut vert = [NIL; 9];
         let mut all = 0u16;
         for room in 0..=8usize {
@@ -851,7 +853,7 @@ impl Fmt<'_> {
     }
     fn has_let(&self, mut id: Id) -> bool {
         while self.k(id) == N::Binary {
-            let k: Vec<Id> = self.tree.children(id).collect();
+            let k: Few<Id> = self.tree.children(id).collect();
             if self.k(k[1]) == N::LetCond {
                 return true;
             }
@@ -971,7 +973,7 @@ impl Fmt<'_> {
         let o = self.ir.seq(&[head, SPACE]);
         let c = self.tok(close);
         let c = self.ir.seq(&[SPACE, c]);
-        let one = self.one_line(o, &docs, c);
+        let one = self.ir.row(o, &docs, c);
         let m = self.ir.mark();
         let mut i = 0;
         self.vertical(&fields, close, v, |_, _| {
@@ -1147,11 +1149,11 @@ impl Fmt<'_> {
         let o = self.tok(n.lo);
         let c = self.tok(n.hi - 1);
         let v = if items.len() > 1 {
-            self.brace_list(o, &docs, c, true)
+            self.ir.column(o, &docs, c, true)
         } else {
-            self.one_line(o, &docs, c)
+            self.ir.row(o, &docs, c)
         };
-        let one = self.one_line(o, &docs, c);
+        let one = self.ir.row(o, &docs, c);
         let flat = self.ir.flat(one);
         if flat >= INF {
             return one;
@@ -1424,7 +1426,7 @@ impl Fmt<'_> {
         if let Some(&g) = k.get(1).filter(|&&g| self.k(g) == N::Guard) {
             i = 2;
             let kw = self.tok(self.lo(g));
-            let c = self.expr(self.kids(g)[0]);
+            let c = self.expr(self.inner(g));
             let g = self.ir.seq(&[kw, SPACE, c]);
             let (md, mid) = self.ir.new_mark();
             mark = Some(mid);
@@ -1481,9 +1483,9 @@ impl Fmt<'_> {
         let lead = self.block_lead(e);
         let d = self.expr_in(e, self.k(e) == N::If);
         let labeled = self.k(e) == N::BlockExpr
-            && self.k(self.kids(e)[0]) == N::Label
+            && self.k(self.inner(e)) == N::Label
             && self.k(self.kids(e)[1]) == N::Block
-            && self.hi(self.kids(e)[0]) == self.lo(self.kids(e)[1]);
+            && self.hi(self.inner(e)) == self.lo(self.kids(e)[1]);
         let comma = if no_comma || labeled { NIL } else { COMMA };
         let one = self.ir.seq(&[SPACE, d, comma]);
         if self.in_macro {
@@ -1559,7 +1561,7 @@ impl Fmt<'_> {
         }
         let head = self.ir.seq(&[path, bang]);
         let open = self.lo(args);
-        let items: Vec<Id> = self
+        let items: Few<Id> = self
             .tree
             .children(args)
             .filter(|&c| self.k(c) != N::MacroRepeat)
@@ -1583,12 +1585,12 @@ impl Fmt<'_> {
         let vec = name == "vec";
         let w = self.ir.flat(head);
         let l = if vec {
-            self.list_expr(args, open, items, 99, None, false)
+            self.list_expr(args, open, &items, 99, None, false)
         } else {
             self.list_expr(
                 args,
                 open,
-                items,
+                &items,
                 w,
                 (self.hi(k[0]) == self.lo(k[0]) + 1).then_some(name),
                 true,

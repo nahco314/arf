@@ -43,7 +43,7 @@ impl Fmt<'_> {
                 .any(|c| self.is_line_comment(c))
         });
         let short = xs.iter().all(|&x| self.is_short(x));
-        let docs: Vec<D> = xs.iter().map(|&x| self.pat(x)).collect();
+        let docs: Few<D> = xs.iter().map(|&x| self.pat(x)).collect();
         if xs.len() == 1 {
             return docs[0];
         }
@@ -69,7 +69,7 @@ impl Fmt<'_> {
             }
             return self.ir.cat(m);
         }
-        let bars: Vec<D> = (1..xs.len())
+        let bars: Few<D> = (1..xs.len())
             .map(|i| self.tok(self.hi(xs[i - 1])))
             .collect();
         if short && docs.iter().all(|&d| self.ir.flat(d) <= 20) {
@@ -141,11 +141,11 @@ impl Fmt<'_> {
         let sum = docs.iter().fold(0, |s, &d| s + self.ir.flat(d)) + 2 * (docs.len() as u32 - 1);
         let o = self.ir.seq(&[head, SPACE]);
         let c = self.ir.seq(&[SPACE, RBRACE]);
-        let one = self.one_line(o, &docs, c);
-        let mut v = self.brace_list(head, &docs, RBRACE, !rest);
+        let one = self.ir.row(o, &docs, c);
+        let mut v = self.ir.column(head, &docs, RBRACE, !rest);
         if rest && docs.len() > 1 && sum > self.cfg.cap(18) && sum - 4 <= self.cfg.cap(18) {
             // `..` を足して上限を超えただけなら、中身は 1 行のまま
-            let b = self.one_line(HARD, &docs, NIL);
+            let b = self.ir.row(HARD, &docs, NIL);
             v = self.block_of(head, b, RBRACE);
         }
         self.ir.either_capped(one, v, sum <= self.cfg.cap(18))
@@ -178,7 +178,7 @@ impl Fmt<'_> {
         if items.len() == 1 && self.k(id) == N::TuplePat && self.k(items[0]) != N::RestPat {
             c = self.ir.seq(&[COMMA, c]);
         }
-        let one = self.one_line(o, &docs, c);
+        let one = self.ir.row(o, &docs, c);
         let vc = self.ir.tok(close);
         let v = if docs.len() > 1
             && items.iter().all(|&x| self.is_short(x))
@@ -189,13 +189,13 @@ impl Fmt<'_> {
             let b = self.ir.seq(&[HARD, f, COMMA]);
             self.block_of(o, b, vc)
         } else {
-            self.brace_list(o, &docs, vc, true)
+            self.ir.column(o, &docs, vc, true)
         };
         let flat = self.ir.flat(one);
         if docs.len() == 1 && self.ir.a(docs[0]).can_break {
             let mut x = items[0];
             while matches!(self.k(x), N::RefPat) {
-                x = self.kids(x)[0];
+                x = self.inner(x);
             }
             if matches!(self.k(x), N::TuplePat | N::StructPat | N::TupleStructPat) {
                 let head = self.ir.a(one).head;

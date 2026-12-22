@@ -1,6 +1,7 @@
 //! 構文木から Doc を組む。各ノードの Doc は 1 度だけ組み、候補の間では番号で共有する。
 
 mod expr;
+mod few;
 mod item;
 mod macros;
 mod order;
@@ -11,6 +12,7 @@ use crate::config::{Config, Edition};
 use crate::ir::*;
 use crate::lexer::{BLANK, COMMENT, CommentKind, JOINT, NL, T, Tokens};
 use crate::tree::{El, Id, N, Tree};
+use few::Few;
 
 pub struct Fmt<'a> {
     pub ir: Ir<'a>,
@@ -158,11 +160,11 @@ impl<'a> Fmt<'a> {
     fn child(&self, id: Id, k: N) -> Option<Id> {
         self.tree.child(id, k)
     }
-    fn kids(&self, id: Id) -> Vec<Id> {
+    fn kids(&self, id: Id) -> Few<Id> {
         self.tree.children(id).collect()
     }
     /// 属性を除いた子。
-    fn parts(&self, id: Id) -> Vec<Id> {
+    fn parts(&self, id: Id) -> Few<Id> {
         self.tree
             .children(id)
             .filter(|&c| !matches!(self.k(c), N::Attr | N::InnerAttr))
@@ -492,8 +494,8 @@ impl<'a> Fmt<'a> {
         items: &[Id],
         close: u32,
         mut f: impl FnMut(&mut Self, Id) -> D,
-    ) -> Vec<D> {
-        let mut docs = Vec::with_capacity(items.len());
+    ) -> Few<D> {
+        let mut docs = Few::default();
         for (i, &x) in items.iter().enumerate() {
             let d = f(self, x);
             let mut d = self.with_after(d, self.hi(x));
@@ -653,19 +655,6 @@ impl<'a> Fmt<'a> {
         }
     }
 
-    /// `open` 要素… `close` を縦に置く。
-    fn brace_list(&mut self, open: D, docs: &[D], close: D, trailing: bool) -> D {
-        let m = self.ir.mark();
-        for (i, &d) in docs.iter().enumerate() {
-            self.ir.push(HARD);
-            self.ir.push(d);
-            if trailing || i + 1 < docs.len() {
-                self.ir.push(COMMA);
-            }
-        }
-        let b = self.ir.cat(m);
-        self.block_of(open, b, close)
-    }
     /// `open` 字下げした `body` 改行 `close`
     fn block_of(&mut self, open: D, body: D, close: D) -> D {
         let b = self.ir.indent(body);
@@ -680,13 +669,6 @@ impl<'a> Fmt<'a> {
             }
             self.ir.push(d);
         }
-    }
-    fn one_line(&mut self, open: D, docs: &[D], close: D) -> D {
-        let m = self.ir.mark();
-        self.ir.push(open);
-        self.commas(docs);
-        self.ir.push(close);
-        self.ir.cat(m)
     }
     /// 1 行か、1 要素 1 行。コメントがあれば縦。
     fn simple_list(
@@ -718,8 +700,7 @@ impl<'a> Fmt<'a> {
         }
         let docs = self.list_docs(items, close, f);
         let c = self.tok(close);
-        let one = self.one_line(o, &docs, c);
-        let v = self.brace_list(o, &docs, c, trailing);
+        let (one, v) = self.ir.list(o, &docs, c, trailing);
         let sum = docs.iter().fold(0, |s, &d| s + self.ir.flat(d))
             + 2 * docs.len().saturating_sub(1) as u32;
         self.ir.either_capped(one, v, sum <= cap || docs.len() == 1)

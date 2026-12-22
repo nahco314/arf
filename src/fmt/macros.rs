@@ -47,7 +47,7 @@ impl Fmt<'_> {
         if let [s] = self.kids(body)[..]
             && self.k(s) == N::ExprStmt
             && self.hi(s) == self.hi(body) - 1
-            && let Some(b) = self.plain_block(self.kids(s)[0])
+            && let Some(b) = self.plain_block(self.inner(s))
             && self.hi(b) == self.hi(s)
             && !self.has_pending(self.lo(b))
             && !self.has_pending(self.hi(b))

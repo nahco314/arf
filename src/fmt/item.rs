@@ -18,7 +18,7 @@ impl Fmt<'_> {
         let m = self.ir.mark();
         let mut next = self.lo(id);
         let mut any = false;
-        let attrs: Vec<Id> = self
+        let attrs: Few<Id> = self
             .tree
             .children(id)
             .take_while(|&c| self.k(c) == N::Attr)
@@ -191,7 +191,7 @@ impl Fmt<'_> {
             let l = self.block_of(o, b, c);
             return self.ir.seq(&[path, l]);
         }
-        let docs: Vec<D> = items
+        let docs: Few<D> = items
             .iter()
             .map(|&(a, b)| {
                 let d = self.meta(a, b);
@@ -199,13 +199,13 @@ impl Fmt<'_> {
             })
             .collect();
         let c = self.tok(hi - 1);
-        let one = self.one_line(o, &docs, c);
+        let one = self.ir.row(o, &docs, c);
         if docs.is_empty() {
             return self.ir.seq(&[path, one]);
         }
         let sum = self.ir.flat(one).saturating_sub(2);
         let trailing = derive || self.has_trailing_comma(hi - 1);
-        let vert = self.brace_list(o, &docs, c, trailing);
+        let vert = self.ir.column(o, &docs, c, trailing);
         let l = if docs.len() == 1 && self.ir.a(docs[0]).can_break {
             // 1 つだけなら、中を開く
             let h = self.ir.force(docs[0]);
@@ -404,7 +404,7 @@ impl Fmt<'_> {
             return self.ir.seq(&[a, semi]);
         };
         // let-else
-        let block = self.kids(els)[0];
+        let block = self.inner(els);
         let (mark, mid) = self.ir.new_mark();
         let pre = self.pre(self.lo(els), false);
         let pre2 = self.pre(self.lo(block), true);
@@ -549,12 +549,12 @@ impl Fmt<'_> {
         } else {
             let docs = self.list_docs(&items, close, |f, p| f.param(p));
             let c = self.tok(close);
-            let l = self.one_line(o, &docs, c);
+            let l = self.ir.row(o, &docs, c);
             one = Some(l);
             full_sig = if docs.is_empty() {
                 l
             } else {
-                self.brace_list(o, &docs, c, trailing)
+                self.ir.column(o, &docs, c, trailing)
             };
         }
         let mut r = NIL;
@@ -955,7 +955,7 @@ impl Fmt<'_> {
             let o = f.ir.seq(&[head, SPACE]);
             let c = f.tok(close);
             let c = f.ir.seq(&[SPACE, c]);
-            let one = f.one_line(o, &docs, c);
+            let one = f.ir.row(o, &docs, c);
             let mut i = 0;
             let m = f.ir.mark();
             f.vertical(
@@ -980,9 +980,10 @@ impl Fmt<'_> {
     }
 
     fn const_item(&mut self, id: Id, lo: u32) -> D {
-        let k: Vec<Id> = self
+        let k: Few<Id> = self
             .parts(id)
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|&c| self.k(c) != N::Vis)
             .collect();
         let semi = self.tok(self.hi(id) - 1);
@@ -1160,12 +1161,12 @@ impl Fmt<'_> {
             return self.commented_uses(o, &items, &order, close);
         }
         let docs = self.list_docs(&items, close, Self::use_tree);
-        let docs: Vec<D> = order.iter().map(|&i| docs[i]).collect();
-        let items: Vec<Id> = order.iter().map(|&i| items[i]).collect();
+        let docs: Few<D> = order.iter().map(|&i| docs[i]).collect();
+        let items: Few<Id> = order.iter().map(|&i| items[i]).collect();
         let nested = items
             .iter()
             .any(|&x| matches!(self.use_key(x).last(), Some(order::Seg::List(_))));
-        let one = self.one_line(o, &docs, RBRACE);
+        let one = self.ir.row(o, &docs, RBRACE);
         if nested {
             // 波括弧を持つものと `::` を含むものは、行を分ける
             let m = self.ir.mark();

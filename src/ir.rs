@@ -57,6 +57,18 @@ pub enum Kind {
         at: u32,
         n: u32,
     },
+    /// `kids[at]` is the opening, `kids[at + 1]` the closing, then come `n` items.
+    /// Everything on one line, with `, ` in between.
+    Row {
+        at: u32,
+        n: u32,
+    },
+    /// The same kids with one item per line.
+    Column {
+        at: u32,
+        n: u32,
+        trailing: bool,
+    },
     Indent(D),
     /// 要素を詰め込む。区切りは `, ` か、行頭にも置ける `| `。
     Fill {
@@ -202,7 +214,6 @@ pub struct Buffers {
     kind: Vec<Kind>,
     attr: Vec<Attr>,
     kids: Vec<D>,
-    tails: Vec<u32>,
     rules: Vec<Rule>,
     stack: Vec<D>,
 }
@@ -213,8 +224,6 @@ pub struct Ir<'a> {
     pub kind: Vec<Kind>,
     pub attr: Vec<Attr>,
     kids: Vec<D>,
-    /// 子の後ろから最初の改行位置までの幅。最上位ビットは、改行位置があるか。
-    tails: Vec<u32>,
     rules: Vec<Rule>,
     /// Concat を組み立てるための作業用スタック。
     stack: Vec<D>,
@@ -223,8 +232,6 @@ pub struct Ir<'a> {
     tab: u32,
     marks: u32,
 }
-
-const BREAKS: u32 = 1 << 31;
 
 const STRS: [&str; 6] = [",", ";", "{", "}", "|", "{}"];
 
@@ -279,7 +286,6 @@ impl<'a> Ir<'a> {
             kind: self.kind,
             attr: self.attr,
             kids: self.kids,
-            tails: self.tails,
             rules: self.rules,
             stack: self.stack,
         }
@@ -289,28 +295,24 @@ impl<'a> Ir<'a> {
             mut kind,
             mut attr,
             mut kids,
-            mut tails,
             mut rules,
             mut stack,
         } = buf;
         kind.clear();
         attr.clear();
         kids.clear();
-        tails.clear();
         rules.clear();
         stack.clear();
         // Typical sizes, measured on real code.
         kind.reserve(t.len() * 2 + 16);
         attr.reserve(t.len() * 2 + 16);
         kids.reserve(t.len() * 3);
-        tails.reserve(t.len() * 3);
         let mut ir = Ir {
             src,
             t,
             kind,
             attr,
             kids,
-            tails,
             rules,
             stack,
             span: NIL,
@@ -442,7 +444,13 @@ impl<'a> Ir<'a> {
                 }
                 let w = spaced as u32 + width_of(self.t.text(self.src, i));
                 let a = &mut self.attr[self.span as usize];
-                for x in [&mut a.flat, &mut a.head, &mut a.open, &mut a.first, &mut a.last] {
+                for x in [
+                    &mut a.flat,
+                    &mut a.head,
+                    &mut a.open,
+                    &mut a.first,
+                    &mut a.last,
+                ] {
                     *x += w;
                 }
                 return;
@@ -511,44 +519,72 @@ impl<'a> Ir<'a> {
         }
         let at = self.kids.len() as u32;
         let n = (self.stack.len() - m) as u32;
-        let mut a = Attr {
-            lines: 1,
-            ..Attr::default()
-        };
-        let mut open_done = false;
-        for i in m..self.stack.len() {
-            let d = self.stack[i];
-            let x = self.attr[d as usize];
-            self.kids.push(d);
-            if !open_done {
-                a.open += if x.flat >= INF { x.open } else { x.flat };
-                open_done = x.flat >= INF;
-            }
-            a.lines += match self.kind[d as usize] {
-                Kind::Nl(Nl::Empty) => 2,
-                Kind::Nl(_) => 1,
-                _ if x.flat >= INF => x.lines - 1,
-                _ => 0,
-            };
-            a.flat = cap(a.flat + x.flat);
-            join(&mut a, &x);
+        let mut a = Joined::default();
+        for &d in &self.stack[m..] {
+            a.add(self.kind[d as usize], &self.attr[d as usize]);
         }
-        // 右から: 自分の後ろから最初の改行位置まで
-        self.tails.resize(self.kids.len(), 0);
-        let (mut w, mut b) = (0, false);
-        for i in (at..at + n).rev() {
-            self.tails[i as usize] = w | if b { BREAKS } else { 0 };
-            let x = self.attr[self.kids[i as usize] as usize];
-            if x.can_break {
-                (w, b) = (x.head, true);
-            } else {
-                w = cap(w + x.head);
-            }
-        }
-        a.head = w;
-        a.can_break = b;
+        self.kids.extend_from_slice(&self.stack[m..]);
         self.stack.truncate(m);
-        self.add(Kind::Concat { at, n }, a)
+        self.add(Kind::Concat { at, n }, a.attr)
+    }
+    /// `open` items… `close`, on one line and with one item per line. Both share the items.
+    pub fn list(&mut self, open: D, docs: &[D], close: D, trailing: bool) -> (D, D) {
+        let at = self.list_kids(open, docs, close);
+        let n = docs.len() as u32;
+        (self.add_row(at, n), self.add_column(at, n, trailing))
+    }
+    pub fn row(&mut self, open: D, docs: &[D], close: D) -> D {
+        let at = self.list_kids(open, docs, close);
+        self.add_row(at, docs.len() as u32)
+    }
+    pub fn column(&mut self, open: D, docs: &[D], close: D, trailing: bool) -> D {
+        let at = self.list_kids(open, docs, close);
+        self.add_column(at, docs.len() as u32, trailing)
+    }
+    fn list_kids(&mut self, open: D, docs: &[D], close: D) -> u32 {
+        self.span = NIL;
+        let at = self.kids.len() as u32;
+        self.kids.push(open);
+        self.kids.push(close);
+        self.kids.extend_from_slice(docs);
+        at
+    }
+    fn add_row(&mut self, at: u32, n: u32) -> D {
+        let mut a = Joined::default();
+        let one = |a: &mut Joined, d: D| a.add(self.kind[d as usize], &self.attr[d as usize]);
+        let kids = &self.kids[at as usize..(at + 2 + n) as usize];
+        one(&mut a, kids[0]);
+        for (i, &d) in kids[2..].iter().enumerate() {
+            if i > 0 {
+                a.width(2);
+            }
+            one(&mut a, d);
+        }
+        one(&mut a, kids[1]);
+        self.add(Kind::Row { at, n }, a.attr)
+    }
+    fn add_column(&mut self, at: u32, n: u32, trailing: bool) -> D {
+        let one = |a: &mut Joined, d: D| a.add(self.kind[d as usize], &self.attr[d as usize]);
+        let kids = &self.kids[at as usize..(at + 2 + n) as usize];
+        let mut b = Joined::default();
+        for (i, &d) in kids[2..].iter().enumerate() {
+            one(&mut b, HARD);
+            one(&mut b, d);
+            if trailing || i + 1 < n as usize {
+                b.width(1);
+            }
+        }
+        let mut b = b.attr;
+        if b.multi {
+            b.rest += self.tab;
+            b.last += self.tab;
+        }
+        let mut a = Joined::default();
+        one(&mut a, kids[0]);
+        a.add(Kind::Nil, &b);
+        one(&mut a, HARD);
+        one(&mut a, kids[1]);
+        self.add(Kind::Column { at, n, trailing }, a.attr)
     }
     pub fn seq(&mut self, ds: &[D]) -> D {
         let m = self.mark();
@@ -572,7 +608,6 @@ impl<'a> Ir<'a> {
         let sep = if bar { 3 } else { 2 };
         let at = self.kids.len() as u32;
         self.kids.extend_from_slice(ds);
-        self.tails.resize(self.kids.len(), 0);
         let flat = ds
             .iter()
             .fold(0, |s, &d| cap(s + self.attr[d as usize].flat + sep))
@@ -722,24 +757,75 @@ impl<'a> Ir<'a> {
     }
 }
 
-fn join(a: &mut Attr, x: &Attr) {
-    let line = cap(a.last + x.first);
-    if !a.multi {
-        a.first = line;
+/// The attributes of docs put one after another.
+struct Joined {
+    attr: Attr,
+    open_done: bool,
+}
+
+impl Default for Joined {
+    fn default() -> Joined {
+        Joined {
+            attr: Attr {
+                lines: 1,
+                ..Attr::default()
+            },
+            open_done: false,
+        }
     }
-    if x.multi {
-        if a.multi {
+}
+
+impl Joined {
+    #[inline(always)]
+    fn add(&mut self, kind: Kind, x: &Attr) {
+        let a = &mut self.attr;
+        let tall = x.flat >= INF;
+        if !self.open_done {
+            a.open += if tall { x.open } else { x.flat };
+            self.open_done = tall;
+        }
+        if !a.can_break {
+            a.head = cap(a.head + x.head);
+            a.can_break = x.can_break;
+        }
+        if let Kind::Nl(nl) = kind {
+            a.lines += if nl == Nl::Empty { 2 } else { 1 };
+        } else if tall {
+            a.lines += x.lines - 1;
+        }
+        a.flat = cap(a.flat + x.flat);
+        let line = cap(a.last + x.first);
+        if !a.multi {
+            a.first = line;
+        } else {
             a.rest = a.rest.max(line);
         }
-        a.rest = a.rest.max(x.rest).max(x.last);
-        a.last = x.last;
-    } else {
-        a.last = line;
-        if a.multi {
-            a.rest = a.rest.max(line);
+        if x.multi {
+            a.rest = a.rest.max(x.rest).max(x.last);
+            a.last = x.last;
+            a.multi = true;
+        } else {
+            a.last = line;
         }
     }
-    a.multi |= x.multi;
+    /// Something `w` wide that cannot break.
+    #[inline(always)]
+    fn width(&mut self, w: u32) {
+        let a = &mut self.attr;
+        if !self.open_done {
+            a.open += w;
+        }
+        if !a.can_break {
+            a.head = cap(a.head + w);
+        }
+        a.flat = cap(a.flat + w);
+        a.last = cap(a.last + w);
+        if a.multi {
+            a.rest = a.rest.max(a.last);
+        } else {
+            a.first = a.last;
+        }
+    }
 }
 
 struct Frame {
@@ -748,6 +834,51 @@ struct Frame {
     force: bool,
     ind: u32,
     tail: u32,
+}
+
+/// Pushes the children of a doc from the last to the first, and keeps the width up to the
+/// first possible line break after each.
+struct Later<'a> {
+    ir: &'a Ir<'a>,
+    flat: bool,
+    /// Whether the last child that can break still has to be found.
+    force: bool,
+    ind: u32,
+    tail: u32,
+}
+
+impl<'a> Later<'a> {
+    fn new(ir: &'a Ir<'a>, flat: bool, force: bool, ind: u32, tail: u32) -> Later<'a> {
+        Later {
+            ir,
+            flat,
+            force,
+            ind,
+            tail,
+        }
+    }
+    #[inline(always)]
+    fn push(&mut self, st: &mut Vec<Frame>, d: D) {
+        let mut f = Frame {
+            d,
+            flat: self.flat,
+            force: false,
+            ind: self.ind,
+            tail: self.tail,
+        };
+        // Nothing asks for the tail in flat mode.
+        if !self.flat || self.force {
+            let a = &self.ir.attr[d as usize];
+            if a.can_break {
+                f.force = self.force;
+                self.force = false;
+                self.tail = a.head;
+            } else {
+                self.tail += a.head;
+            }
+        }
+        st.push(f);
+    }
 }
 
 #[derive(Default)]
@@ -1014,29 +1145,46 @@ pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) {
                 }
             }
             Kind::Concat { at, n } => {
-                let r = at as usize..(at + n) as usize;
-                let last_break = if force {
-                    r.clone()
-                        .rev()
-                        .find(|&i| ir.attr[ir.kids[i] as usize].can_break)
-                } else {
-                    None
-                };
-                for i in r.rev() {
-                    let t = ir.tails[i];
-                    let tail = if t & BREAKS != 0 {
-                        t & !BREAKS
-                    } else {
-                        t + tail
-                    };
-                    st.push(Frame {
-                        d: ir.kids[i],
-                        flat,
-                        force: Some(i) == last_break,
-                        ind,
-                        tail,
-                    });
+                let kids = &ir.kids[at as usize..(at + n) as usize];
+                let mut later = Later::new(ir, flat, force, ind, tail);
+                for &d in kids.iter().rev() {
+                    later.push(&mut st, d);
                 }
+            }
+            Kind::Row { at, n } => {
+                let kids = &ir.kids[at as usize..(at + 2 + n) as usize];
+                let mut later = Later::new(ir, flat, force, ind, tail);
+                later.push(&mut st, kids[1]);
+                for (i, &d) in kids[2..].iter().enumerate().rev() {
+                    later.push(&mut st, d);
+                    if i > 0 {
+                        later.push(&mut st, SPACE);
+                        later.push(&mut st, COMMA);
+                    }
+                }
+                later.push(&mut st, kids[0]);
+            }
+            Kind::Column { at, n, trailing } => {
+                let kids = &ir.kids[at as usize..(at + 2 + n) as usize];
+                let f = |d, ind, tail| Frame {
+                    d,
+                    flat,
+                    force: false,
+                    ind,
+                    tail,
+                };
+                st.push(f(kids[1], ind, tail));
+                st.push(f(HARD, ind, 0));
+                let deep = ind + p.tab;
+                for (i, &d) in kids[2..].iter().enumerate().rev() {
+                    let comma = trailing || i + 1 < n as usize;
+                    if comma {
+                        st.push(f(COMMA, deep, 0));
+                    }
+                    st.push(f(d, deep, comma as u32));
+                    st.push(f(HARD, deep, 0));
+                }
+                st.push(f(kids[0], ind, 0));
             }
             Kind::Indent(x) => st.push(Frame {
                 d: x,

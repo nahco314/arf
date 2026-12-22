@@ -233,7 +233,7 @@ impl<'a> Fmt<'a> {
         }
         let items = &items[..n];
         let v = if k == N::Use {
-            let trees: Vec<Id> = items
+            let trees: Few<Id> = items
                 .iter()
                 .map(|&x| self.child(x, N::UseTree).unwrap())
                 .collect();

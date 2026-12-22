@@ -40,7 +40,7 @@ impl Fmt<'_> {
                 // `Fn(A, B) -> C`
                 let n = self.tree.get(id);
                 let close = self.t.pair[n.lo as usize];
-                let items: Vec<Id> = self
+                let items: Few<Id> = self
                     .tree
                     .children(id)
                     .filter(|&c| self.k(c) != N::Ret)
@@ -114,7 +114,7 @@ impl Fmt<'_> {
         if xs.is_empty() {
             return NIL;
         }
-        let docs: Vec<D> = xs.iter().map(|&x| self.node(x)).collect();
+        let docs: Few<D> = xs.iter().map(|&x| self.node(x)).collect();
         let d = self.plus_list(&xs, &docs);
         let end = self.hi(id) - 1;
         if self.hi(*xs.last().unwrap()) > end {
@@ -128,7 +128,7 @@ impl Fmt<'_> {
         if docs.len() == 1 {
             return docs[0];
         }
-        let ops: Vec<D> = (1..xs.len())
+        let ops: Few<D> = (1..xs.len())
             .map(|i| {
                 let p = self.hi(xs[i - 1]);
                 self.tok(p)
