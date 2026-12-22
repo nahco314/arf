@@ -39,6 +39,11 @@ pub enum Kind {
         lo: u32,
         hi: u32,
     },
+    /// Like `Toks`, but it was not checked whether there is another shape if this one does not fit.
+    Plain {
+        lo: u32,
+        hi: u32,
+    },
     /// A string literal that spans lines.
     Tall(u32),
     /// Index into `STRS`.
@@ -393,6 +398,10 @@ impl<'a> Ir<'a> {
         }
         let w = width_of(s);
         self.leaf(Kind::Toks { lo: i, hi: i + 1 }, w)
+    }
+    pub fn plain(&mut self, lo: u32, hi: u32) -> D {
+        let w = width_of(self.slice(lo, hi));
+        self.leaf(Kind::Plain { lo, hi }, w)
     }
     /// Pushes token `i`. Continues the previous span if the source already has the right
     /// spacing in between, so that runs like `pub fn name` become one leaf.
@@ -1065,7 +1074,8 @@ impl Printer {
     }
 }
 
-pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) {
+/// Returns `false` if a `Plain` did not fit.
+pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) -> bool {
     let width = config.max_width;
     let mut p = Printer {
         out: std::mem::take(&mut out.text),
@@ -1092,6 +1102,7 @@ pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) {
         ind: 0,
         tail: 0,
     }];
+    let mut fits = true;
     while let Some(Frame {
         d,
         flat,
@@ -1104,7 +1115,14 @@ pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) {
         match ir.kind[d as usize] {
             Kind::Nil => {}
             Kind::Space => p.space = true,
-            Kind::Toks { lo, hi } => {
+            Kind::Toks { lo, hi } | Kind::Plain { lo, hi } => {
+                if matches!(ir.kind[d as usize], Kind::Plain { .. })
+                    && !flat
+                    && p.cur() + a.flat + tail > width
+                {
+                    fits = false;
+                    break;
+                }
                 p.toks.extend(lo..hi);
                 let r = ir.t.start[lo as usize]..ir.t.end[hi as usize - 1];
                 p.put(&ir.src[r.start as usize..r.end as usize], a.head)
@@ -1386,6 +1404,7 @@ pub fn print(ir: &Ir, root: D, config: &Config, out: &mut Printed) {
         toks: p.toks,
         comments: p.comments,
     };
+    fits
 }
 
 /// 行末の空白を落とす。doc コメントの、改行を表す 2 つ以上の空白は残す。

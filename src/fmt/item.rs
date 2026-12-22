@@ -348,6 +348,9 @@ impl Fmt<'_> {
     }
     fn statement_body(&mut self, id: Id, lo: u32, last: bool) -> D {
         use N::*;
+        if let Some(d) = self.plain(id, lo) {
+            return d;
+        }
         match self.k(id) {
             // `pub const {}`
             ExprStmt if self.k(self.parts(id)[0]) == Vis => self.range(id, lo, self.hi(id)),

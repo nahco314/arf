@@ -1184,7 +1184,9 @@ impl Fmt<'_> {
         let n = self.tree.get(id);
         let old = self.in_macro;
         let m = self.ir.mark();
+        self.depth += 1;
         self.statements(id, n.hi - 1);
+        self.depth -= 1;
         let b = self.ir.cat(m);
         self.in_macro = old;
         if b == NIL {

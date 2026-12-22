@@ -6,6 +6,7 @@ mod item;
 mod macros;
 mod order;
 mod pat;
+mod plain;
 mod ty;
 
 use crate::config::{Config, Edition};
@@ -36,6 +37,10 @@ pub struct Fmt<'a> {
     closures: Vec<(D, D)>,
     /// 並べ替えてよいトークンの範囲。
     pub reordered: Vec<(u32, u32)>,
+    /// Whether `plain` may be used.
+    shortcut: bool,
+    /// How many blocks the code is in.
+    depth: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -70,6 +75,22 @@ pub fn build(src: &str, t: &Tokens, tree: &Tree, cfg: &Config, buf: &mut Scratch
     if is_skipped(src, t, tree, 0) {
         return false;
     }
+    // Deeply indented statements may turn out not to fit.
+    if !attempt(src, t, tree, cfg, buf, true) {
+        attempt(src, t, tree, cfg, buf, false);
+    }
+    true
+}
+
+/// `false` if a shortcut did not fit on its line.
+fn attempt(
+    src: &str,
+    t: &Tokens,
+    tree: &Tree,
+    cfg: &Config,
+    buf: &mut Scratch,
+    shortcut: bool,
+) -> bool {
     let mut taken = std::mem::take(&mut buf.taken);
     taken.clear();
     taken.resize(t.comments.len(), false);
@@ -92,14 +113,16 @@ pub fn build(src: &str, t: &Tokens, tree: &Tree, cfg: &Config, buf: &mut Scratch
         closures: Vec::new(),
         arm_end: 0,
         reordered,
+        shortcut,
+        depth: 0,
     };
     let root = f.file();
-    print(&f.ir, root, cfg, &mut buf.printed);
+    let ok = print(&f.ir, root, cfg, &mut buf.printed);
     buf.ir = f.ir.into_buffers();
     buf.taken = f.taken;
     buf.memo = f.memo;
     buf.reordered = f.reordered;
-    true
+    ok
 }
 
 /// `rustfmt::skip` が付いているか。
