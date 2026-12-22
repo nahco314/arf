@@ -20,6 +20,7 @@ Accepted by `arf format` and `cargo arf`.
 | `--edition EDITION` | Edition of the code. Default: the nearest `Cargo.toml`, then the configuration file, then 2024. For `cargo arf`, the edition of the target |
 | `--style-edition EDITION` | Edition of the style. Default: the configuration file, then the edition |
 | `--config KEY=VALUE,...` | Override options of `rustfmt.toml`, except `ignore`. Unknown options are errors |
+| `-q`, `--quiet` | Do not print the summary line on standard error |
 
 Exit status: `0` success, `1` `--check` found unformatted files, `2` error (syntax, input or output, usage). `2` wins over `1`. `arf` without arguments prints its help to standard error and exits with `2`.
 
@@ -27,7 +28,7 @@ Exit status: `0` success, `1` `--check` found unformatted files, `2` error (synt
 
 | Topic | Rule |
 |---|---|
-| Files | Rewritten in place, with nothing on standard output. A formatted file is not touched, not even its modification time. Permissions are kept |
+| Files | Rewritten in place, with nothing on standard output and a one-line summary (file counts and elapsed time) on standard error. A formatted file is not touched, not even its modification time. Permissions are kept |
 | Directories | `*.rs` files are formatted recursively, except in `target` and in anything that starts with `.` |
 | `mod foo;` | Not followed, unlike rustfmt. Only the given files are formatted |
 | `-` | Reads standard input, writes standard output. Cannot be combined with paths |
@@ -54,7 +55,7 @@ Formats what `cargo fmt` formats: every target of the selected packages, and the
 | `--all` | Every package of the workspace, and the local packages they depend on, even outside of it |
 | `--manifest-path PATH` | The package of this `Cargo.toml` |
 | `-v`, `--verbose` | List the files on standard error |
-| `-q`, `--quiet` | Accepted for compatibility |
+| `-q`, `--quiet` | Do not print the summary line on standard error |
 | `--` | Ignored, so that `cargo fmt -- --check` translates directly |
 
 - Modules are found as in rustfmt: `#[path]`, `#[cfg_attr(..., path)]`, nested inline modules, `mod.rs`, and declarations in `cfg_if!` and `cfg_select!`. `#[rustfmt::skip]` on a module skips its files.

@@ -57,10 +57,10 @@ impl Configs {
         }
     }
     /// Pairs the files with their configurations and drops the ignored ones.
-    /// Also returns the exit status so far.
-    pub fn jobs(&mut self, groups: Vec<Group>) -> (Vec<Job>, u8) {
+    /// Also returns how many files could not be configured.
+    pub fn jobs(&mut self, groups: Vec<Group>) -> (Vec<Job>, usize) {
         let mut jobs = Vec::new();
-        let mut code = 0;
+        let mut errors = 0;
         let given = self.cli.edition;
         for (edition, files) in groups {
             self.cli.edition = given.or(edition);
@@ -69,12 +69,12 @@ impl Configs {
                 match self.get(parent(&path)) {
                     Ok(d) if d.ignores(path.file_name().unwrap_or_default()) => {}
                     Ok(Dir { config, .. }) => jobs.push(Job { size, path, config }),
-                    Err(()) => code = 2,
+                    Err(()) => errors += 1,
                 }
             }
         }
         self.cli.edition = given;
-        (jobs, code)
+        (jobs, errors)
     }
     fn get(&mut self, dir: &Path) -> Result<Dir, ()> {
         if let Some(c) = self.dirs.get(dir) {
@@ -131,9 +131,9 @@ fn parent(path: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
-/// The files that the paths stand for, and the exit status so far.
-pub fn expand(paths: &[PathBuf]) -> (Vec<(u64, PathBuf)>, u8) {
-    let mut code = 0;
+/// The files that the paths stand for, and how many paths failed.
+pub fn expand(paths: &[PathBuf]) -> (Vec<(u64, PathBuf)>, usize) {
+    let mut errors = 0;
     let mut files = Vec::new();
     for p in paths {
         let r = std::fs::metadata(p).and_then(|m| match m.is_dir() {
@@ -145,10 +145,10 @@ pub fn expand(paths: &[PathBuf]) -> (Vec<(u64, PathBuf)>, u8) {
         });
         if let Err(e) = r {
             eprintln!("{}: {e}", p.display());
-            code = 2;
+            errors += 1;
         }
     }
-    (files, code)
+    (files, errors)
 }
 
 pub fn collect(path: &Path, out: &mut Vec<(u64, PathBuf)>) -> std::io::Result<()> {
@@ -235,25 +235,43 @@ pub fn read<R>(job: &Job, f: impl FnOnce(&[u8], &[u8]) -> R) -> Result<R, String
     })
 }
 
-/// Formats a file in place and returns the exit status.
-pub fn file(job: &Job, check: bool) -> u8 {
+/// The result of formatting or checking one file.
+#[derive(Copy, Clone)]
+pub enum Outcome {
+    Unchanged,
+    Changed,
+    Error,
+}
+
+impl Outcome {
+    pub fn code(self, check: bool) -> u8 {
+        match self {
+            Outcome::Error => 2,
+            Outcome::Changed if check => 1,
+            _ => 0,
+        }
+    }
+}
+
+/// Formats a file in place and returns its outcome.
+pub fn file(job: &Job, check: bool) -> Outcome {
     let name = job.path.display();
     let r = read(job, |old, new| {
         if new == old {
-            return Ok(0);
+            return Ok(Outcome::Unchanged);
         }
         if check {
             println!("{name}");
-            return Ok(1);
+            return Ok(Outcome::Changed);
         }
         match write_atomically(&job.path, new) {
-            Ok(()) => Ok(0),
+            Ok(()) => Ok(Outcome::Changed),
             Err(e) => Err(format!("{name}: {e}")),
         }
     });
     r.flatten().unwrap_or_else(|e| {
         eprintln!("{e}");
-        2
+        Outcome::Error
     })
 }
 

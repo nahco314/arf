@@ -9,10 +9,12 @@ mod json;
 mod migrate;
 
 use arf::config::Options;
-use format::{Configs, Job};
+use format::{Configs, Job, Outcome};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 const HELP: &str = concat!(
     "arf ",
@@ -47,6 +49,7 @@ options:
   --edition EDITION         Edition of the code (default: from Cargo.toml)
   --style-edition EDITION   Edition of the style (default: the same as --edition)
   --config KEY=VALUE,...    Override options of rustfmt.toml
+  -q, --quiet               Do not print the summary
   -h, --help                Show this help
 
 exit status: 0 success, 1 `--check` found unformatted files, 2 error";
@@ -66,7 +69,7 @@ options:
   -p, --package PACKAGE...  Format the given packages
   --manifest-path PATH      Path to Cargo.toml
   -v, --verbose             List the files on standard error
-  -q, --quiet               Accepted for compatibility; arf is always quiet
+  -q, --quiet               Do not print the summary
   -V, --version             Show the version
   -h, --help                Show this help
 
@@ -129,9 +132,18 @@ pub fn arf(mut args: Vec<OsString>) -> Result<u8, String> {
             if a.stdin {
                 return Ok(format::stdin(a.options, a.check, a.stdin_path.as_deref()));
             }
-            let (files, code) = format::expand(&a.paths);
+            let start = Instant::now();
+            let (files, errors) = format::expand(&a.paths);
             let mut configs = Configs::new(a.options);
-            Ok(format_all(&mut configs, vec![(None, files)], a.check, false).max(code))
+            Ok(format_all(
+                &mut configs,
+                vec![(None, files)],
+                a.check,
+                false,
+                a.quiet,
+                errors,
+                start,
+            ))
         }
         Some("migrate") => match rest.first().and_then(|s| s.to_str()) {
             _ if rest.len() > 1 => Err("`arf migrate` only takes `--write`".into()),
@@ -170,10 +182,19 @@ pub fn cargo_arf(mut args: Vec<OsString>) -> Result<u8, String> {
     if a.version {
         return show(concat!("cargo-arf ", env!("CARGO_PKG_VERSION")));
     }
+    let start = Instant::now();
     let files = cargo::files(a.manifest.as_deref(), a.all, &a.packages)?;
     let files = files.into_iter().map(|(e, f)| (Some(e), f)).collect();
     let mut configs = Configs::new(a.options);
-    Ok(format_all(&mut configs, files, a.check, a.verbose))
+    Ok(format_all(
+        &mut configs,
+        files,
+        a.check,
+        a.verbose,
+        a.quiet,
+        0,
+        start,
+    ))
 }
 
 fn show(text: &str) -> Result<u8, String> {
@@ -181,15 +202,144 @@ fn show(text: &str) -> Result<u8, String> {
     Ok(0)
 }
 
-fn format_all(configs: &mut Configs, files: Vec<format::Group>, check: bool, verbose: bool) -> u8 {
-    let (jobs, code) = configs.jobs(files);
+fn format_all(
+    configs: &mut Configs,
+    files: Vec<format::Group>,
+    check: bool,
+    verbose: bool,
+    quiet: bool,
+    initial_errors: usize,
+    start: Instant,
+) -> u8 {
+    let (jobs, config_errors) = configs.jobs(files);
+    let changed = AtomicUsize::new(0);
+    let unchanged = AtomicUsize::new(0);
+    let errors = AtomicUsize::new(initial_errors + config_errors);
     let one = |job: &Job| {
         if verbose {
             eprintln!("formatting {}", job.path.display());
         }
-        format::file(job, check)
+        let outcome = format::file(job, check);
+        match outcome {
+            Outcome::Changed => changed.fetch_add(1, Ordering::Relaxed),
+            Outcome::Unchanged => unchanged.fetch_add(1, Ordering::Relaxed),
+            Outcome::Error => errors.fetch_add(1, Ordering::Relaxed),
+        };
+        outcome.code(check)
     };
-    format::parallel(jobs, one).max(code)
+    let mut code = format::parallel(jobs, one);
+    let errors = errors.into_inner();
+    if errors > 0 {
+        code = code.max(2);
+    }
+    if !quiet {
+        eprintln!(
+            "{}",
+            format_summary(
+                check,
+                changed.into_inner(),
+                unchanged.into_inner(),
+                errors,
+                start.elapsed(),
+            )
+        );
+    }
+    code
+}
+
+fn format_summary(
+    check: bool,
+    changed: usize,
+    unchanged: usize,
+    errors: usize,
+    elapsed: Duration,
+) -> String {
+    let time = fmt_duration(elapsed);
+    let total = changed + unchanged;
+    let err_part = match errors {
+        0 => String::new(),
+        1 => "1 error".into(),
+        n => format!("{} errors", fmt_count(n)),
+    };
+    if check {
+        let mut notes = Vec::new();
+        if changed == 1 {
+            notes.push("1 needs formatting".into());
+        } else if changed > 1 {
+            notes.push(format!("{} need formatting", fmt_count(changed)));
+        }
+        if !err_part.is_empty() {
+            notes.push(err_part);
+        }
+        if notes.is_empty() {
+            format!("Checked {} in {time}", fmt_files(total))
+        } else {
+            format!(
+                "Checked {} in {time} ({})",
+                fmt_files(total),
+                notes.join(", ")
+            )
+        }
+    } else if changed > 0 {
+        let mut notes = Vec::new();
+        if unchanged > 0 {
+            notes.push(format!("{} unchanged", fmt_count(unchanged)));
+        }
+        if !err_part.is_empty() {
+            notes.push(err_part);
+        }
+        if notes.is_empty() {
+            format!("Formatted {} in {time}", fmt_files(changed))
+        } else {
+            format!(
+                "Formatted {} ({}) in {time}",
+                fmt_files(changed),
+                notes.join(", ")
+            )
+        }
+    } else if errors > 0 {
+        if unchanged > 0 {
+            format!("{} unchanged ({err_part}) in {time}", fmt_files(unchanged))
+        } else {
+            format!("0 files formatted ({err_part}) in {time}")
+        }
+    } else {
+        format!("{} unchanged in {time}", fmt_files(unchanged))
+    }
+}
+
+fn fmt_files(n: usize) -> String {
+    if n == 1 {
+        "1 file".into()
+    } else {
+        format!("{} files", fmt_count(n))
+    }
+}
+
+fn fmt_count(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().enumerate() {
+        let rem = s.len() - i;
+        if i > 0 && rem % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn fmt_duration(d: Duration) -> String {
+    let micros = d.as_micros();
+    if micros < 100 {
+        "<0.1 ms".into()
+    } else if micros < 1_000 {
+        format!("{:.1} ms", micros as f64 / 1_000.0)
+    } else if micros < 1_000_000 {
+        format!("{} ms", d.as_millis())
+    } else {
+        format!("{:.2} s", d.as_secs_f64())
+    }
 }
 
 /// The arguments, with `--flag=value` split into its two parts.
@@ -256,6 +406,7 @@ impl Words {
 #[derive(Default)]
 struct FormatArgs {
     check: bool,
+    quiet: bool,
     options: Options,
     paths: Vec<PathBuf>,
     stdin: bool,
@@ -277,6 +428,7 @@ fn parse_format(args: Vec<OsString>) -> Result<FormatArgs, String> {
             "-" => a.stdin = true,
             "--" => only_paths = true,
             "--check" if words.inline.is_none() => a.check = true,
+            "-q" | "--quiet" if words.inline.is_none() => a.quiet = true,
             "--help" | "-h" => a.help = true,
             "--stdin-filepath" => {
                 a.stdin = true;
@@ -301,6 +453,7 @@ fn parse_format(args: Vec<OsString>) -> Result<FormatArgs, String> {
 #[derive(Default)]
 struct CargoArgs {
     check: bool,
+    quiet: bool,
     options: Options,
     all: bool,
     packages: Vec<String>,
@@ -337,7 +490,7 @@ fn parse_cargo(args: Vec<OsString>) -> Result<CargoArgs, String> {
             "--check" => a.check = true,
             "--all" => a.all = true,
             "-v" | "--verbose" => a.verbose = true,
-            "-q" | "--quiet" => {}
+            "-q" | "--quiet" => a.quiet = true,
             "-V" | "--version" => a.version = true,
             "-h" | "--help" => a.help = true,
             _ => return Err(words.unknown(&flag, "cargo arf --help")),

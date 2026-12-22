@@ -56,6 +56,30 @@ def eq(actual, expected, what):
     assert actual == expected, f"{what}: expected {expected!r}, got {actual!r}"
 
 
+def test_summary_and_quiet(b):
+    b.write("a.rs", UGLY)
+    b.write("b.rs", CLEAN)
+    code, out, err = b("format", "--check", ".")
+    eq((code, out), (1, "./a.rs\n" if not WINDOWS else ".\\a.rs\n"), "check stdout")
+    assert re.search(r"^Checked 2 files in (?:\S+ ms|<0\.1 ms|\S+ s) \(1 needs formatting\)$", err.strip()), err
+
+    code, out, err = b("format", ".")
+    eq((code, out), (0, ""), "format stdout")
+    assert re.search(r"^Formatted 1 file \(1 unchanged\) in (?:\S+ ms|<0\.1 ms|\S+ s)$", err.strip()), err
+
+    code, out, err = b("format", ".")
+    eq((code, out), (0, ""), "second format stdout")
+    assert re.search(r"^2 files unchanged in (?:\S+ ms|<0\.1 ms|\S+ s)$", err.strip()), err
+
+    code, out, err = b("format", "--check", ".")
+    eq((code, out), (0, ""), "clean check stdout")
+    assert re.search(r"^Checked 2 files in (?:\S+ ms|<0\.1 ms|\S+ s)$", err.strip()), err
+
+    eq(b("format", "-q", ".")[::2], (0, ""), "arf format -q")
+    eq(b("format", "--quiet", "--check", ".")[::2], (0, ""), "arf format --quiet --check")
+    eq(b("format", "-", stdin=UGLY), (0, CLEAN, ""), "stdin stays quiet on stderr")
+
+
 def test_file_is_rewritten_in_place(b):
     f = b.write("main.rs", UGLY)
     code, out, _ = b("format", "main.rs")
@@ -199,7 +223,10 @@ def test_ignore(b):
     b.write("rustfmt.toml", 'ignore = [\n    "/vendor", # external\n    "*_gen.rs",\n]\n')
     names = ["vendor/a.rs", "src/x_gen.rs", "src/vendor/a.rs", "src/b.rs"]
     files = [b.write(n, UGLY) for n in names]
-    eq(b("format", ".")[::2], (0, ""), "exit code and stderr")
+    code, _, err = b("format", ".")
+    eq(code, 0, "exit code")
+    assert "warning:" not in err, f"unexpected warning: {err!r}"
+    eq(b("format", "-q", ".")[::2], (0, ""), "quiet exit code and stderr")
     eq(b("format", "vendor/a.rs")[0], 0, "given directly")
     eq([f.read_text() for f in files], [UGLY, UGLY, CLEAN, CLEAN], "ignored files and the others")
 
@@ -442,7 +469,10 @@ other! { mod unused; }
         lib.write_text(lib.read_text().replace("#[cfg(nope)] mod missing;\n", ""))
         out = b("fmt", "--", "--check", "-l", cwd="p", program=["cargo"])[1]
         eq(sorted(os.path.relpath(f, b.root / "p") for f in out.splitlines()), expected, "the files of cargo fmt")
-    eq(b.cargo(cwd="p"), (0, "", ""), "formatting")
+    code, out, err = b.cargo(cwd="p")
+    eq((code, out), (0, ""), "formatting")
+    assert re.search(r"^Formatted 21 files \(1 unchanged\) in ", err.strip()), err
+    eq(b.cargo("-q", cwd="p"), (0, "", ""), "quiet formatting")
     eq(b.unformatted(cwd="p"), [], "afterwards")
     eq((b.root / "p/tests/fixtures/broken.rs").read_text(), BROKEN, "a fixture")
 
