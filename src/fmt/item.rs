@@ -671,7 +671,7 @@ impl Fmt<'_> {
                 }
                 let kw = self.ir.tok(self.lo(wh.unwrap()));
                 let p = self.predicate(preds[0], self.lo(preds[0]));
-                let e = self.ir.str("{}");
+                let e = BRACES;
                 let one = self.ir.seq(&[head, SPACE, kw, SPACE, p, SPACE, e]);
                 return self.ir.either(one, vert);
             }
@@ -941,7 +941,7 @@ impl Fmt<'_> {
             let items = f.kids(fs);
             let close = f.hi(fs) - 1;
             if items.is_empty() && !f.has_pending(close) {
-                let e = f.ir.str("{}");
+                let e = BRACES;
                 return f.ir.seq(&[h, SPACE, pre, e, rest]);
             }
             let head = f.ir.seq(&[h, SPACE, pre, LBRACE]);
@@ -1090,7 +1090,8 @@ impl Fmt<'_> {
                 self.ir.push(HARD);
             }
             if self.ir.mark() > m && self.own_sep(lo) == SPACE {
-                self.ir.replace(self.ir.mark() - 1, SPACE);
+                let last = self.ir.mark() - 1;
+                self.ir.replace(last, SPACE);
             }
             let d = self.use_tree(x);
             self.ir.push(d);

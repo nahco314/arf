@@ -246,8 +246,11 @@ impl<'a> Fmt<'a> {
         self.ir.seq(&[p, t])
     }
     fn push_tok(&mut self, i: u32) {
-        let d = self.tok(i);
-        self.ir.push(d);
+        if self.t.flags[i as usize] & COMMENT != 0 {
+            let p = self.pre(i, true);
+            self.ir.push(p);
+        }
+        self.ir.push_tok(i);
     }
 
     // ---- 既定の空白 ----
@@ -362,11 +365,13 @@ impl<'a> Fmt<'a> {
             {
                 self.ir.push(SPACE);
             }
-            let d = match e {
-                El::Tok(i) => self.tok(i),
-                El::Node(c) => self.node(c),
-            };
-            self.ir.push(d);
+            match e {
+                El::Tok(i) => self.push_tok(i),
+                El::Node(c) => {
+                    let d = self.node(c);
+                    self.ir.push(d);
+                }
+            }
             prev = Some(b - 1);
             after_vis = matches!(e, El::Node(c) if matches!(self.k(c), N::Vis | N::ForBinder));
         }

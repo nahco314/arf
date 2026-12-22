@@ -116,7 +116,7 @@ impl Fmt<'_> {
         let close = self.hi(id) - 1;
         let pre = self.pre(open, true);
         if fields.is_empty() && !self.has_pending(close) {
-            let e = self.ir.str("{}");
+            let e = BRACES;
             return self.ir.seq(&[path, pre, SPACE, e]);
         }
         let head = self.ir.seq(&[path, pre, SPACE, LBRACE]);

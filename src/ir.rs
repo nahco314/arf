@@ -34,8 +34,15 @@ pub enum Kind {
     Nil,
     /// 次に文字が来れば空白 1 つ。続けて置いても 1 つにまとまる。
     Space,
-    Tok(u32),
-    Str(&'static str),
+    /// `lo..hi`, single-line and copied from the source in one piece.
+    Toks {
+        lo: u32,
+        hi: u32,
+    },
+    /// A string literal that spans lines.
+    Tall(u32),
+    /// Index into `STRS`.
+    Str(u8),
     Comment(u32),
     /// 行末コメントをそろえる空白。
     Pad(u32),
@@ -200,11 +207,15 @@ pub struct Ir<'a> {
     rules: Vec<Rule>,
     /// Concat を組み立てるための作業用スタック。
     stack: Vec<D>,
+    /// The leaf on top of the stack (or below a `SPACE`) that `push_tok` may still extend.
+    span: D,
     tab: u32,
     marks: u32,
 }
 
 const BREAKS: u32 = 1 << 31;
+
+const STRS: [&str; 6] = [",", ";", "{", "}", "|", "{}"];
 
 pub const NIL: D = 0;
 pub const SPACE: D = 1;
@@ -219,6 +230,8 @@ pub const RBRACE: D = 9;
 pub const BAR: D = 10;
 /// 行頭でなければ改行する。
 pub const FRESH: D = 11;
+/// `{}`
+pub const BRACES: D = 12;
 
 pub fn width_of(s: &str) -> u32 {
     if s.is_ascii() {
@@ -261,6 +274,7 @@ impl<'a> Ir<'a> {
             tails: Vec::with_capacity(n),
             rules: Vec::new(),
             stack: Vec::new(),
+            span: NIL,
             tab: config.tab_spaces,
             marks: 0,
         };
@@ -284,8 +298,8 @@ impl<'a> Ir<'a> {
                 },
             );
         }
-        for s in [",", ";", "{", "}", "|"] {
-            ir.str(s);
+        for i in 0..5 {
+            ir.leaf(Kind::Str(i), 1);
         }
         ir.add(
             Kind::Nl(Nl::Fresh),
@@ -297,6 +311,7 @@ impl<'a> Ir<'a> {
                 ..Attr::default()
             },
         );
+        ir.leaf(Kind::Str(5), 2);
         ir
     }
 
@@ -318,9 +333,6 @@ impl<'a> Ir<'a> {
                 ..Attr::default()
             },
         )
-    }
-    pub fn str(&mut self, s: &'static str) -> D {
-        self.leaf(Kind::Str(s), s.len() as u32)
     }
     pub fn pad(&mut self, n: u32) -> D {
         self.leaf(Kind::Pad(n), n)
@@ -360,10 +372,46 @@ impl<'a> Ir<'a> {
     pub fn tok(&mut self, i: u32) -> D {
         let s = self.t.text(self.src, i);
         if matches!(self.t.kind[i as usize], T::Str | T::RawStr) {
-            return self.text(Kind::Tok(i), s);
+            let d = self.text(Kind::Tall(i), s);
+            if self.flat(d) < INF {
+                self.kind[d as usize] = Kind::Toks { lo: i, hi: i + 1 };
+            }
+            return d;
         }
         let w = width_of(s);
-        self.leaf(Kind::Tok(i), w)
+        self.leaf(Kind::Toks { lo: i, hi: i + 1 }, w)
+    }
+    /// Pushes token `i`. Continues the previous span if the source already has the right
+    /// spacing in between, so that runs like `pub fn name` become one leaf.
+    pub fn push_tok(&mut self, i: u32) {
+        if self.span != NIL
+            && let Kind::Toks { hi, .. } = &mut self.kind[self.span as usize]
+            && *hi == i
+            && self.t.kind[i as usize] != T::Str
+            && self.t.kind[i as usize] != T::RawStr
+        {
+            let (end, start) = (self.t.end[i as usize - 1], self.t.start[i as usize]);
+            let spaced = self.stack[self.stack.len() - 1] == SPACE;
+            let same = match spaced {
+                true => start == end + 1 && self.src.as_bytes()[end as usize] == b' ',
+                false => start == end,
+            };
+            if same {
+                *hi = i + 1;
+                if spaced {
+                    self.stack.pop();
+                }
+                let w = spaced as u32 + width_of(self.t.text(self.src, i));
+                let a = &mut self.attr[self.span as usize];
+                for x in [&mut a.flat, &mut a.head, &mut a.open, &mut a.first, &mut a.last] {
+                    *x += w;
+                }
+                return;
+            }
+        }
+        let d = self.tok(i);
+        self.stack.push(d);
+        self.span = if self.flat(d) < INF { d } else { NIL };
     }
     pub fn comment(&mut self, i: u32) -> D {
         let c = self.t.comments[i as usize];
@@ -389,12 +437,17 @@ impl<'a> Ir<'a> {
         self.text(Kind::Raw { lo, hi, shift }, s)
     }
 
-    pub fn mark(&self) -> usize {
+    pub fn mark(&mut self) -> usize {
+        self.span = NIL;
         self.stack.len()
     }
     #[inline]
     pub fn push(&mut self, d: D) {
         if d != NIL {
+            // Keep the span alive across one space.
+            if d != SPACE || self.stack.last() != Some(&self.span) {
+                self.span = NIL;
+            }
             self.stack.push(d);
         }
     }
@@ -402,13 +455,16 @@ impl<'a> Ir<'a> {
         &self.stack[m..]
     }
     pub fn replace(&mut self, at: usize, d: D) {
+        self.span = NIL;
         self.stack[at] = d;
     }
     pub fn pop(&mut self) -> Option<D> {
+        self.span = NIL;
         self.stack.pop()
     }
     /// `m` 以降に積んだものを連結する。
     pub fn cat(&mut self, m: usize) -> D {
+        self.span = NIL;
         match self.stack.len() - m {
             0 => return NIL,
             1 => return self.stack.pop().unwrap(),
@@ -841,19 +897,17 @@ pub fn print(ir: &Ir, root: D, config: &Config, cap_hint: usize) -> Printed {
         match ir.kind[d as usize] {
             Kind::Nil => {}
             Kind::Space => p.space = true,
-            Kind::Tok(i) => {
+            Kind::Toks { lo, hi } => {
+                p.toks.extend(lo..hi);
+                let r = ir.t.start[lo as usize]..ir.t.end[hi as usize - 1];
+                p.put(&ir.src[r.start as usize..r.end as usize], a.head)
+            }
+            Kind::Tall(i) => {
                 p.toks.push(i);
-                let s = ir.t.text(ir.src, i);
-                if a.flat < INF {
-                    p.put(s, a.flat)
-                } else {
-                    p.put_multi(s)
-                }
+                p.put_multi(ir.t.text(ir.src, i))
             }
             Kind::Str(s) => {
-                if s.is_empty() {
-                    continue;
-                }
+                let s = STRS[s as usize];
                 p.toks.push(u32::MAX);
                 p.put(s, s.len() as u32);
             }
