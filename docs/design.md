@@ -1,286 +1,286 @@
-# arf 設計: 構文解析とフォーマットアルゴリズム
+# arf design: parsing and formatting algorithm
 
-目標は「rustfmt のスタイルを、一貫した線形の規則で実現する」こと。rustfmt の貪欲な判断の完全な再現は目指さない。実装言語は Rust の安定版で、依存クレートはない。
+The goal is to produce rustfmt's style with consistent rules that run in linear time. Reproducing every greedy decision of rustfmt is not a goal. arf is written in stable Rust and has no dependencies.
 
-この文書は実装済みの設計を説明する。**[原典]** は、rustfmt `79acf68`、Biome `5aa4859`、Ruff `1ce7677`、Oxfmt `ee49547`、rust-analyzer `f7b00e7` のソースか論文で確かめたことを示す。**[試作]** は、実装前の Python の試作で確かめたことを示す。
+This document describes the implemented design. **[source]** marks claims checked against the sources of rustfmt `79acf68`, Biome `5aa4859`, Ruff `1ce7677`, Oxfmt `ee49547`, rust-analyzer `f7b00e7`, or against a paper. **[prototype]** marks claims checked with a Python prototype before the implementation.
 
-## 1. 要約
+## 1. Summary
 
-| 項目 | 方式 | 場所 |
+| Topic | Approach | Where |
 |---|---|---|
-| 字句解析 | 手書き。空白は捨て、コメントは別の列に持つ | `src/lexer.rs` |
-| 構文解析 | 手書きの再帰下降。平坦な配列の構文木を作る | `src/parser.rs` `src/tree.rs` |
-| 整形 | Prettier 系の IR。幅や行数は**下から 1 回**で求め、プリンタは先読みをせず、選んだ配置だけを 1 回たどる | `src/fmt/` `src/ir.rs` |
-| 計算量 | 解析、IR の構築、判断、出力のどれも、部分木を組み直さない（3.5） | |
-| 諦めない仕組み | IR にもプリンタにも「失敗」がない。割っても収まらなければ、はみ出したまま出力する | |
-| rustfmt より良くする方法 | 原則（3.6）から導いた、全構文に共通の規則。個別の特例は作らない | `tests/better/principles.toml` |
-| 安全確認 | 毎回、出力を字句解析し直して入力と照合する | `src/verify.rs` |
+| Lexing | Hand-written. Whitespace is dropped; comments are kept in a separate array | `src/lexer.rs` |
+| Parsing | Hand-written recursive descent that builds a syntax tree in a flat array | `src/parser.rs` `src/tree.rs` |
+| Formatting | Prettier-style IR. Widths and line counts are computed **once, bottom-up**; the printer has no lookahead and walks the chosen layout only once | `src/fmt/` `src/ir.rs` |
+| Complexity | None of parsing, IR construction, decisions and printing rebuilds a subtree (3.5) | |
+| Never giving up | Neither the IR nor the printer has a notion of failure. If breaking does not make code fit, it is printed overflowing | |
+| Doing better than rustfmt | Rules common to all syntax, derived from principles (3.6). No per-case special rules | `tests/better/principles.toml` |
+| Safety check | Every time, the output is lexed again and compared with the input | `src/verify.rs` |
 
-rustfmt で整形済みの実在コード 35 万行に対する行の一致率は 99.90%（3.8）。
+On 350,000 lines of real code formatted by rustfmt, the line match rate is 99.90% (3.8).
 
-## 2. 構文解析
+## 2. Parsing
 
-### 2.1 選択肢
+### 2.1 Options
 
-| 案 | 判断 | 理由 |
+| Option | Decision | Reason |
 |---|---|---|
-| **手書き再帰下降 + 平坦な構文木** | 採用 | 速く、文脈依存の構文（`>>`、`a.0.0`、構造体リテラルの禁止など）を素直に書ける |
-| rust-analyzer のパーサをそのまま使う | 不採用（設計は借り、テストの突き合わせ相手にする） | `ra_ap_parser` は 0.0.x で公開されており、互換の約束がない。マクロ引数の厳密さや `Verbatim` の復帰位置を自分で決めたい。rowan の木は参照カウント付きノードで、一括整形には重い |
-| tree-sitter | 不採用 | 誤り回復が自動で制御できず、文法が rustc に遅れる。マクロ引数を「式として厳密に解釈できるか」という判定にも向かない |
-| syn | 不採用 | 通常のコメントを捨てる。構文エラーで全体が止まる |
-| rustc のパーサ | 不採用 | 内部 API が不安定で、独立性の要件に反する |
+| **Hand-written recursive descent + flat syntax tree** | Chosen | Fast, and context-dependent syntax (`>>`, `a.0.0`, contexts that forbid struct literals) is straightforward to write |
+| Use rust-analyzer's parser as is | Rejected (borrow its design and use it as a test reference) | `ra_ap_parser` is published as 0.0.x with no compatibility promise. We want to decide how strict macro arguments are and where to resume after `Verbatim`. rowan trees use reference-counted nodes, too heavy for batch formatting |
+| tree-sitter | Rejected | Error recovery is automatic and uncontrollable, and the grammar lags behind rustc. It is also a poor fit for asking "can this macro argument be parsed strictly as an expression?" |
+| syn | Rejected | Discards ordinary comments. A syntax error stops everything |
+| rustc's parser | Rejected | Unstable internal API, against the independence requirement |
 
-rust-analyzer から借りるのは次の 3 点。[原典]
+Three things are borrowed from rust-analyzer. [source]
 
-- パーサはトークン種別の列だけを読み、木を直接作らず、平坦なイベント列を出す。
-- 左再帰（`a.b.c`）は、後から親を差し込む `forward_parent` で表す。
-- 文法は入口（式、型、パターン、item、文）ごとに呼べる。
+- The parser reads only a sequence of token kinds and emits a flat list of events instead of building a tree directly.
+- Left recursion (`a.b.c`) is expressed with `forward_parent`, which inserts a parent afterwards.
+- The grammar can be entered at each entry point (expression, type, pattern, item, statement).
 
-構文の一覧は `rust.ungram` と Rust Reference を写し元にする。
+The list of syntax constructs follows `rust.ungram` and the Rust Reference.
 
-### 2.2 データ配置
+### 2.2 Data layout
 
-すべて 32 ビットの添字で参照する平坦な配列。ノードごとの確保はしない。
+Everything is a flat array referenced by 32-bit indices. There is no per-node allocation.
 
 ```
-tokens  : kind[u8] flags[u8] start[u32] end[u32] pair[u32]   pair = 対になる括弧
-          flags = 直前に改行あり / 空行あり / コメントあり / 隣と連結
-comments: start end before_token 種類 同じ行か単独行か
-nodes   : kind[u8] lo[u32] hi[u32] size[u32]                 行きがけ順
+tokens  : kind[u8] flags[u8] start[u32] end[u32] pair[u32]   pair = matching bracket
+          flags = preceded by a newline / blank line / comment / joined to the next
+comments: start end before_token kind same-line or own-line
+nodes   : kind[u8] lo[u32] hi[u32] size[u32]                 preorder
 ```
 
-- 子は「自分の次」から始まり、次の兄弟は `size` だけ先にある。ポインタを追わずに前から読める。
-- `>>` `&&` `||` などは 1 文字ずつ切り、「隣と連結」の印で合成する。型と式で読み替えられる。
-- `$name` は 1 つの識別子トークンにする。rustfmt のような置換と復元が要らない。
-- 表示幅は ASCII ならバイト長、それ以外は小さな表で数える。rustfmt は場所によって `len()`（バイト）と表示幅を混用している [原典] が、arf は**表示幅に統一する**。
+- A node's first child follows it, and the next sibling is `size` further on. The tree can be read front to back without chasing pointers.
+- `>>` `&&` `||` and so on are lexed one character at a time and combined using the "joined to the next" flag, so types and expressions can read them differently.
+- `$name` is a single identifier token. No substitution and restoration as in rustfmt is needed.
+- Display width is the byte length for ASCII and comes from a small table otherwise. rustfmt mixes `len()` (bytes) and display width in different places [source]; arf **uses display width everywhere**.
 
-### 2.3 受理範囲
+### 2.3 What is accepted
 
-- 構文の edition と style edition は別の値として持つ。前者はキーワードの判定（2015 の `async` など）、後者は整形規則に効く。
-- 解析は**緩く**する。edition 違反、不安定機能、意味上の誤りは指摘しない。受理範囲は rustc より広くてよい。
-- 構文エラーがあれば、**そのファイルを何も書き換えず**、位置を示して終了コード 2。壊れたコードを整形済みに見せないため、途中まで整形することはしない。
-- `#[rustfmt::skip]` の範囲と `#![rustfmt::skip]` のファイルは原文のまま。
-- 入れ子の上限は 4,000 段（wasm は 500 段）。超えたら構文エラーと同じ扱いにする。CLI のスレッドのスタックは 1 GiB 取るが、使われるのは触れた分だけである。
+- The syntax edition and the style edition are separate values. The former affects keyword recognition (such as `async` in 2015), the latter the formatting rules.
+- Parsing is **lenient**. Edition violations, unstable features and semantic errors are not reported. The accepted language may be wider than rustc's.
+- On a syntax error, **nothing in that file is rewritten**; arf reports the position and exits with code 2. It does not format up to the error, so that broken code never looks formatted.
+- `#[rustfmt::skip]` regions and files with `#![rustfmt::skip]` are left as written.
+- Nesting is limited to 4,000 levels (500 in wasm). Beyond that it is treated like a syntax error. The CLI gives its threads 1 GiB of stack, but only the touched part is used.
 
-### 2.4 マクロ
+### 2.4 Macros
 
-呼び出しの規則は rustfmt に従う [原典: `macros.rs`, `parse/macros/mod.rs`]。引数のトークン範囲に、同じパーサをもう一度かける。
+Invocations follow rustfmt's rules [source: `macros.rs`, `parse/macros/mod.rs`]. The same parser is applied again to the token range of the arguments.
 
-1. `()` と `[]` は、引数を 1 つずつ式、型、パターン、item などとして読む。全部読めれば、関数呼び出しか配列として整形する。末尾カンマは元の有無を保つ。
-2. `{}` は中身を整形せず、字下げだけをそろえる。
-3. 読めなければ原文を保つ。
+1. For `()` and `[]`, each argument is parsed as an expression, type, pattern, item and so on. If all of them parse, the invocation is formatted like a function call or an array. A trailing comma is kept or left out as in the input.
+2. For `{}`, the contents are not formatted; only the indentation is adjusted.
+3. If parsing fails, the original text is kept.
 
-`macro_rules!` は、腕の左辺を原文のまま残し、本体を文の列として整形する。解釈できない腕が 1 つでもあれば、定義全体を原文のまま残す。`macro` 2.0 の定義は原文のまま残す。
+For `macro_rules!`, the left side of each arm is kept as written and the body is formatted as a sequence of statements. If any arm cannot be parsed, the whole definition is kept as written. `macro` 2.0 definitions are kept as written.
 
-マクロ内では意味を変え得る書き換え（`a: a` の短縮、末尾カンマの増減、括弧の除去など）をしない。
+Inside macros, arf makes no rewrite that could change the meaning (shortening `a: a`, adding or removing trailing commas, removing brackets and so on).
 
-入れ子のマクロで再解析が指数的に増えないように、読めなかった範囲は覚えておき、二度は試さない。
+So that reparsing nested macros does not grow exponentially, ranges that failed to parse are remembered and not tried twice.
 
-## 3. フォーマットアルゴリズム
+## 3. Formatting algorithm
 
-### 3.1 方式の比較
+### 3.1 Comparison of approaches
 
-| 案 | 計算量・性質 | rustfmt のスタイルとの相性 |
+| Approach | Complexity and properties | Fit with rustfmt's style |
 |---|---|---|
-| **Prettier 系の IR（Prettier / Biome / Ruff / Oxfmt）** | グループの判定だけなら線形に近い。候補選択（`best_fitting`）は入れ子で二次以上になり得る | 平坦／展開だけでは「幅 60 の上限」「先頭行だけ収まればよい」「次行に送る」を書けない。**ノードごとの静的な属性と、少数の候補の選択を足せば書ける**。採用 |
-| 幅を渡して試す（rustfmt 方式）+ 記憶化 | 指数時間は避けられるが、入れ子に対し線形より速く増える | 最も忠実。却下（3.9） |
-| Πe（"A Pretty Expressive Printer"） | O(nW⁴)、最適性の証明あり [原典] | 全体最適の費用を最小にする方式で、rustfmt の局所的な好みを費用に直しにくい。線形でもない |
-| dart format | 費用順の探索。1 万回で打ち切り [原典: `solver.dart`] | 同上。打ち切り時の品質が不定 |
+| **Prettier-style IR (Prettier / Biome / Ruff / Oxfmt)** | Near linear if only groups are decided. Choosing among candidates (`best_fitting`) can be quadratic or worse under nesting | Flat/expanded alone cannot express "at most 60 columns", "only the first line has to fit" or "move to the next line". **It can if each node gets static attributes and a choice among a few candidates is added**. Chosen |
+| Try with a given width (rustfmt's way) + memoization | Avoids exponential time, but grows faster than linearly with nesting | The most faithful. Rejected (3.9) |
+| Πe ("A Pretty Expressive Printer") | O(nW⁴), with a proof of optimality [source] | Minimizes a global cost; rustfmt's local preferences are hard to turn into costs. Not linear either |
+| dart format | Search in cost order, cut off at 10,000 attempts [source: `solver.dart`] | Same as above. Quality after the cut-off is unpredictable |
 
-### 3.2 先行実装から採るもの、変えるもの
+### 3.2 What is taken from prior work, and what is changed
 
-| 先行実装の仕組み [原典] | arf |
+| Mechanism in prior work [source] | arf |
 |---|---|
-| Biome / Ruff / Oxfmt: `FormatElement` の平坦な列を、スタックを持つプリンタが 1 回たどる | 採る |
-| Biome: `Interned`（共有）。候補の間で同じ部分を再び組まない | 採って**必須にする**。すべての子を 1 度だけ組み、候補は子の番号を参照する |
-| Oxfmt: group に「平らにしたときの幅」を記録し、`fits` が group を飛ばす（`flat.rs`） | 採って徹底する。初回到達時ではなく構築時に全要素へ付け、`fits` の走査そのものをなくす |
-| Biome / Ruff: `best_fitting!` は候補を順に `fits` で測る。Biome の文書自身が、入れ子で二次になり得ると注意している（`macros.rs`） | 候補選択は残すが、**測らずに**静的な属性だけで選ぶ |
-| Ruff: 先頭行だけを測る `FirstLine` と、全体を測る `AllLines`（「高価」と注記） | 先頭行の幅 `head` は静的属性。全体は `lines` と `wmin` で近似する |
-| Oxfmt / Biome: 最後の引数をまとめるとき、関数本体を記憶して二次化を防ぐ（`arguments.rs`） | 共有が必須なので、個別の対策が要らない |
-| Ruff: `fill` は隣の要素との組を測りながら詰める | 採る。要素は平らに置けるものに限り、幅は属性から O(1) で得る |
+| Biome / Ruff / Oxfmt: a printer with a stack walks a flat array of `FormatElement`s once | Adopted |
+| Biome: `Interned` (sharing). Candidates do not rebuild common parts | Adopted and **made mandatory**. Every child is built exactly once; candidates refer to it by index |
+| Oxfmt: a group records its width when flattened, and `fits` skips the group (`flat.rs`) | Adopted and taken all the way. Every element gets it at construction rather than on first visit, and the `fits` scan disappears |
+| Biome / Ruff: `best_fitting!` measures candidates with `fits` in turn. Biome's own documentation warns that nesting can make it quadratic (`macros.rs`) | Candidate choice is kept, but made **without measuring**, from static attributes only |
+| Ruff: `FirstLine` measures only the first line, `AllLines` the whole (noted as expensive) | The first-line width `head` is a static attribute. The whole is approximated by `lines` and `wmin` |
+| Oxfmt / Biome: when hugging the last argument, the function body is memoized to avoid quadratic time (`arguments.rs`) | Sharing is mandatory, so no special measure is needed |
+| Ruff: `fill` packs elements while measuring them in pairs with the next one | Adopted. Only elements that can be flat are allowed, and their width comes from attributes in O(1) |
 
-### 3.3 IR と静的属性
+### 3.3 IR and static attributes
 
 ```
-Doc = トークン | 定数の文字列 | コメント | 原文の範囲
-    | 改行（平らなら無・空白 / 強制 / 空行）
-    | Concat(子の範囲) | Indent(子) | Fill(子の範囲)
-    | Choice { 1 行の形, 規則 }                // 収まらないときに規則が候補を 1 つ選ぶ
-    | Force(子) | Flat(子)                       // 一番外側を必ず割る / 必ず平らにする
-    | Mark, Brace, Else, Tail, Orphan, Shut      // 直前の出力行を見て置き場所を決める（3.4）
+Doc = token | constant string | comment | verbatim range
+    | line break (flat: nothing or a space / forced / blank line)
+    | Concat(range of children) | Indent(child) | Fill(range of children)
+    | Choice { one-line form, rule }              // the rule picks one candidate when it does not fit
+    | Force(child) | Flat(child)                  // always break the outermost level / always flat
+    | Mark, Brace, Else, Tail, Orphan, Shut       // placed by looking at the last output line (3.4)
 ```
 
-各 Doc は、作られた時点で次の属性を持つ。どれも子の属性から O(子の数) で決まり、**置かれる桁に依存しない**。
+Each Doc has the following attributes from the moment it is created. Each is computed from the children's attributes in O(number of children) and **does not depend on the column where the Doc is placed**.
 
-| 属性 | 意味 | 使う場所 |
+| Attribute | Meaning | Used by |
 |---|---|---|
-| `flat` | 1 行にしたときの幅。強制改行を含むか、**幅の上限を超えたら ∞** | 全規則 |
-| `head` | 割ったときの先頭行の幅 | 最後の引数のはみ出し、チェーン |
-| `open` | 中は平らなまま、最初の強制改行までの幅（`if 条件 {` や `f(a, \|x\| {`） | 代入の右辺 |
-| `lines` | 一番外側だけ割ったときの行数 | チェーンの「5 行以上」 |
-| `first` `rest` `last` | 割れる所を全部割ったときの、先頭行、途中の最長、最終行の幅 | 「収まる配置があるか」の判定 |
-| `can_break` | 割れる場所があるか | はみ出しの可否 |
+| `flat` | Width on one line. **∞ if it contains a forced break or exceeds its width cap** | All rules |
+| `head` | Width of the first line when broken | Overflowing last argument, chains |
+| `open` | Width up to the first forced break, with the contents flat (`if cond {`, `f(a, \|x\| {`) | Right side of assignments |
+| `lines` | Number of lines when only the outermost level is broken | "5 lines or more" in chains |
+| `first` `rest` `last` | First line, longest middle line and last line width with every break point broken | Deciding whether some layout fits |
+| `can_break` | Whether there is anywhere to break | Whether overflow is unavoidable |
 
-`Concat` は、子ごとに「自分の後ろから最初の改行位置までの幅」も右から 1 回で前計算する。プリンタはこれを `tail`（同じ行に必ず続く幅）として渡すので、`;` や ` {` や `)?` の分の数え忘れが構造上起こらない。
+For each child, `Concat` also precomputes, in one right-to-left pass, the width from just after it to the next line break. The printer passes this on as `tail` (the width that must follow on the same line), so forgetting to count `;`, ` {` or `)?` is structurally impossible.
 
-**幅の上限**（呼び出し引数 60、チェーン 60、構造体リテラル 18 など）は「超えたら `flat = ∞`」とする。桁に関係なく「1 行にはできない」と決まるので、下から伝わり、外側の判断も O(1) で済む。値は rustfmt と同じで、`max_width` が 100 を超えるときは比例して広がる。
+A **width cap** (60 for call arguments, 60 for chains, 18 for struct literals and so on) is expressed as "`flat = ∞` if exceeded". That it cannot go on one line is settled regardless of the column, so it propagates upwards and outer decisions stay O(1). The values are rustfmt's, and grow proportionally when `max_width` exceeds 100.
 
-### 3.4 プリンタ
+### 3.4 Printer
 
 ```
-print(doc, 平らか, 字下げ, tail):
-  Choice で平らでないとき:
-    桁 + flat + tail ≤ 幅    → 1 行の形を「平ら」で出す
-    それ以外                 → 規則(桁, 字下げ, tail, 静的属性) が返した候補を出す
-  ほかは Doc をそのまま出すか、子を積む
+print(doc, flat?, indent, tail):
+  for a Choice that is not flat:
+    column + flat + tail ≤ width  → print the one-line form as "flat"
+    otherwise                     → print the candidate returned by rule(column, indent, tail, attributes)
+  otherwise print the Doc as is, or push its children
 ```
 
-- 先読み、巻き戻し、`fits` の走査、出力の取り消しは一切ない。明示的なスタックを使い、再帰もしない。
-- 規則は `enum Rule` と `match` で書く。子の中身をたどらず属性だけを読み、**必ず候補を 1 つ返す**。
-- 直前の出力行を見る要素がある。複数行の条件の後の `{` や `else`、短い先頭に続ける二項演算の行、ガードだけの行の後ろの腕の本体などである。見るのは「`Mark` から改行があったか」と「いまの行が閉じ括弧だけか」だけで、どちらもすでに決まった出力なので、線形性は変わらない。
-- 前にあるものの配置で決まる規則は、**それを出し終えた位置で**選ぶ。`match` の腕は、パターンとガードを出した後の桁で本体の置き方を決める。
+- There is no lookahead, backtracking, `fits` scan or undoing of output. It uses an explicit stack and does not recurse.
+- Rules are written as `enum Rule` and `match`. They read only attributes, never the children's contents, and **always return one candidate**.
+- Some elements look at the last output line: `{` and `else` after a multi-line condition, a line of a binary expression that continues after a short head, the body of an arm after a line that holds only the guard. They only ask "was there a line break since `Mark`?" and "is the current line only closing brackets?". Both concern output that is already decided, so linearity is preserved.
+- Rules that depend on the layout of what precedes are chosen **at the position where that has been printed**. A `match` arm decides where to put its body at the column reached after printing the pattern and guard.
 
-### 3.5 線形になる条件
+### 3.5 Conditions for linearity
 
-規則を足すときに守ること。
+Keep these when adding rules.
 
-1. **1 ノード 1 回**: 構文木の各ノードから Doc を組むのは 1 度だけ。候補の間では番号で共有する。
-2. **候補の数と大きさ**: 1 つの `Choice` の候補は定数個で、候補を作る手間は直接の子の数に比例する。1 つの候補の中に、同じ子は 1 度しか現れない。
-3. **規則は属性だけを見る**: 判定は子の数によらず O(1)。
-4. **番号は必ず小さい方を指す**: 子の番号 < 親の番号。IR に循環ができない。
+1. **Once per node**: the Doc for a syntax node is built exactly once. Candidates share it by index.
+2. **Number and size of candidates**: a `Choice` has a constant number of candidates, and building one costs time proportional to the number of direct children. A child appears at most once within a candidate.
+3. **Rules look only at attributes**: a decision is O(1) regardless of the number of children.
+4. **Indices always point to smaller ones**: child index < parent index. The IR cannot contain a cycle.
 
-1 と 2 から、IR の大きさと属性の計算は O(n)。プリンタは各 `Choice` で候補を 1 つだけたどるので、訪れる Doc も O(n)。例外は**出力そのもの**で、深さ d の行には 4d 文字の字下げが付くため、病的な入力では出力の大きさが O(n·d) になる。
+From 1 and 2, the IR size and the attribute computation are O(n). The printer follows only one candidate per `Choice`, so it also visits O(n) Docs. The exception is **the output itself**: a line at depth d has 4d characters of indentation, so for pathological input the output is O(n·d).
 
-条件 1 を破るとどうなるかは試作で実際に起きた。`{ e }` の 1 行形と縦の形で `e` を別々に組んだところ、入れ子で終わらなくなった。
+What happens when condition 1 is broken was observed in the prototype: building `e` separately for the one-line and the vertical form of `{ e }` made nested input never finish.
 
-入れ子の深さと実行時間（Apple M4、起動の約 2 ms を含む、15 回の最小）。800 段では字下げのために出力が 6〜20 MB になる。
+Nesting depth and run time (Apple M4, including about 2 ms of startup, minimum of 15 runs). At depth 800 the output is 6–20 MB because of indentation.
 
-| 形 | 100 段 | 200 段 | 400 段 | 800 段 | 800 段の出力 |
+| Shape | 100 | 200 | 400 | 800 | Output at 800 |
 |---|---|---|---|---|---|
 | `foo.bar(aa).baz(\|v\| …)` | 2.5 ms | 3.5 ms | 7.2 ms | 20.8 ms | 17.6 MB |
-| ブロック付きクロージャ | 2.6 ms | 3.3 ms | 5.8 ms | 14.9 ms | 12.5 MB |
+| closures with blocks | 2.6 ms | 3.3 ms | 5.8 ms | 14.9 ms | 12.5 MB |
 | `match` | 2.7 ms | 3.7 ms | 8.3 ms | 25.3 ms | 20.0 MB |
 | `foo.bar(…).baz(1)?` | 2.6 ms | 3.1 ms | 4.8 ms | 10.3 ms | 6.4 MB |
 | `if`/`else` | 2.5 ms | 2.9 ms | 5.0 ms | 12.9 ms | 6.4 MB |
 
-1 つ目の形で、rustfmt は 10 段 5.3 秒、12 段は 60 秒を超えた。[試作]
+On the first shape, rustfmt took 5.3 s at depth 10 and more than 60 s at depth 12. [prototype]
 
-### 3.6 規則と、rustfmt より良くする原則
+### 3.6 Rules, and the principles for doing better than rustfmt
 
-原則は次の順に強い。`tests/better/principles.toml` と同じである。
+The principles, strongest first, are those of `tests/better/principles.toml`.
 
-1. **keep-content**: コメントもトークンも消さず、動かして意味を変えない。
-2. **never-give-up**: 正しいコードは必ず整形する。
-3. **fit-width**: 収まる配置があるなら、はみ出す配置を選ばない。
-4. **comments-stay-inline**: 行内コメントを足しても、足す前と同じ場所で折る。
-5. **outside-in**: 構文の外側から順に割る。外側を割って収まるなら内側は開かない。
-6. それ以外は rustfmt の好みに従う。
+1. **keep-content**: never delete a comment or a token, and never move one so that its meaning changes.
+2. **never-give-up**: always format valid code.
+3. **fit-width**: if a layout fits, never choose one that overflows.
+4. **comments-stay-inline**: adding an inline comment does not move the line breaks.
+5. **outside-in**: break from the outermost syntax inwards. If breaking the outer level is enough, leave the inner one closed.
+6. Otherwise follow rustfmt's preferences.
 
-「収まる配置を選ぶ」は属性による近似で、全体の最適化ではない。
+"Choose a layout that fits" is an approximation based on attributes, not a global optimization.
 
-候補は構文ごとに少数で、上から順に条件を見て、最初に当たったものを選ぶ。
+Each construct has a few candidates. The conditions are checked from the top and the first match wins.
 
-| 構文 | 1 行に収まらないときの候補 |
+| Construct | Candidates when it does not fit on one line |
 |---|---|
-| 呼び出し・配列・タプル・マクロ引数 | ① 最後の引数だけを開く ② `format!` 系は書式文字列の前・書式・後ろの 3 行 ③ 短く単純な要素は詰め込む ④ 1 要素 1 行 |
-| チェーン | ① 最後の要素だけを開く ② 1 要素 1 行。根が 1 段以下の幅なら根に寄せる |
-| 代入・`let`・フィールド | ① 次の行なら 1 行で収まる → 次の行 ② 同じ行では `open` が入らず、次の行なら入る → 次の行 ③ 同じ行で開く |
-| 二項演算 | ① 最後がブロックなら続けて開く ② 演算子を行頭に置いて縦。先頭が短ければ 2 つ目まで同じ行 |
-| `match` の腕 | ① `=>` の後で 1 行 ② `{}` で包めば 1 行 ③ `=>` の後で開く ④ `{}` で包んで開く。ガードだけの行の後ろは必ず `{}` |
-| 添字 | ① `[` から次の行に置けば 1 行 ② 中を開く |
-| クロージャ | 本体がブロック・`match`・構造体などなら続けて開く。それ以外は `{}` で包む |
+| Calls, arrays, tuples, macro arguments | (1) open only the last argument (2) for `format!`-like macros, 3 lines: before the format string, the format string, the rest (3) pack short simple elements (4) one element per line |
+| Chains | (1) open only the last element (2) one element per line. If the root is no wider than one indent, join the first element to it |
+| Assignment, `let`, fields | (1) fits on one line on the next line → next line (2) `open` does not fit on the same line but does on the next → next line (3) open on the same line |
+| Binary operators | (1) if the last operand is a block, open it in place (2) vertical, with the operator at the start of each line. If the head is short, the second operand stays on the same line |
+| `match` arms | (1) one line after `=>` (2) one line if wrapped in `{}` (3) open after `=>` (4) wrap in `{}` and open. After a line holding only the guard, always `{}` |
+| Indexing | (1) one line if the index moves to the next line after `[` (2) open the contents |
+| Closures | if the body is a block, `match`, struct literal and so on, open it in place. Otherwise wrap it in `{}` |
 
-`const` と `static` の `名前: 型 = 値` は、outside-in と fit-width から次の表になる。`let` の型注釈は rustfmt と同じにした。
+For `name: Type = value` in `const` and `static`, outside-in and fit-width give the following table. Type annotations on `let` behave like rustfmt's.
 
-| 順 | 形 | 選ぶ条件 |
+| Order | Form | Chosen when |
 |---|---|---|
-| 1 | 全部 1 行 | 収まる |
-| 2 | `名前: 型 =` まで 1 行、値を次の行 | その行が収まる（rustfmt と同じ） |
-| 3 | 型から次の行。型は 1 行 | 収まる |
-| 4 | 型から次の行。型の外側から順に開く | 全部割れば収まる |
-| 5 | 型を同じ行で開く | 4 は収まらず、こちらは収まる |
+| 1 | everything on one line | it fits |
+| 2 | `name: Type =` on one line, the value on the next | that line fits (as rustfmt) |
+| 3 | type starts on the next line, on one line | it fits |
+| 4 | type starts on the next line, opened from the outside in | it fits with everything broken |
+| 5 | type opened on the same line | 4 does not fit and this does |
 
-ブロックを外して 1 行にする判断のように、rustfmt が**トークンを足し引きする**規則は、IR を組むときに両方の形を候補として作る。style edition の違いは、IR を組む側だけが見る。
+Where a rustfmt rule **adds or removes tokens**, such as removing a block to fit on one line, both forms are built as candidates while constructing the IR. Only the IR construction looks at differences between style editions.
 
-### 3.7 コメント、空行、冪等性
+### 3.7 Comments, blank lines, idempotence
 
-- コメントは次のトークンに結びつけて持つ。各構文は、意味のある位置のコメントを自分で置く。どこも引き取らなかったコメントは、トークンを出す共通の処理が必ず出す。
-- 行コメントの後は必ず改行する。行内のブロックコメントは幅を持つただの文字列で、折り方の規則を変えない。
-- コメントの中身は変えず、字下げだけをそろえる。
-- 空行は「0 個か 1 個か」だけを読む。
-- 整形が読める入力は、トークン列、コメントとその位置（同じ行か単独行か）、空行の有無などの**列挙した事実**に限る。元の改行位置や桁は、原文のまま残す範囲を除いて使わない。`format(format(x)) = format(x)` は safety 部門で確かめる。
+- A comment is attached to the next token. Each construct places comments at meaningful positions itself. Comments that nothing claims are always printed by the common routine that prints tokens.
+- A line comment is always followed by a line break. An inline block comment is just a string with a width and does not change the line-breaking rules.
+- Comment contents are not changed; only their indentation is adjusted.
+- Blank lines are read only as "zero or one".
+- The input the formatter may read is limited to an **enumerated set of facts**: the token sequence, the comments and their positions (same line or own line), the presence of blank lines and so on. The original line breaks and columns are not used, except in ranges kept verbatim. `format(format(x)) = format(x)` is checked by the safety division.
 
-### 3.8 rustfmt との一致率と、残る差
+### 3.8 Match rate with rustfmt, and remaining differences
 
-`tests/run.py parity` の値。コーパスを基準の rustfmt（1.100.1 付属）で整形したものを arf に通し、行を比べる。
+Values from `tests/run.py parity`. The corpora formatted by the reference rustfmt (the one in 1.100.1) are passed through arf and compared line by line.
 
-| コーパス | ファイル | 行 | 行の一致率 | 完全一致のファイル |
+| Corpus | Files | Lines | Line match | Identical files |
 |---|---|---|---|---|
 | ripgrep | 91 | 46,249 | 99.88% | 93.4% |
 | serde | 206 | 38,293 | 99.82% | 96.6% |
 | regex | 117 | 128,699 | 99.93% | 91.5% |
 | tokio | 582 | 137,419 | 99.92% | 96.0% |
-| 全体 | 996 | 350,660 | **99.90%** | 95.4% |
+| Total | 996 | 350,660 | **99.90%** | 95.4% |
 
-元の改行を崩した入力でも 99.87% で、結果は元の改行位置にほとんど依存しない。rust-analyzer（1,091 ファイル、50 万行）では 99.57% だった。残りの多くは、rustfmt が長い文字列を含む部分の整形を諦めた場所である。
+With the original line breaks removed from the input it is still 99.87%: the result depends very little on where the lines were broken. On rust-analyzer (1,091 files, 500,000 lines) it was 99.57%. Most of the rest is where rustfmt gave up on code containing long strings.
 
-**意図して違う所**
+**Deliberate differences**
 
-| 場所 | rustfmt | arf |
+| Case | rustfmt | arf |
 |---|---|---|
-| 折れない長い文字列やコメントがある文 | 文全体の整形を諦め、原文のまま残す | 整形する |
-| 式や型の途中のコメント | 消すか、整形を諦める場所がある | 必ず残す |
-| `const` の長い型 | 型を同じ行で開き、はみ出すことがある | 3.6 の表 |
-| 条件式や `match` の対象が幅の境目にあるとき | ` {` や `;` を数え忘れてはみ出すか、`{` だけを次の行へ送る | 数える |
-| クロージャの引数が割れたとき | 桁に合わせて字下げする | 通常の字下げ |
-| 行末コメントの桁揃え | 一部の一覧だけでそろえる | そろえる場所が少し違う |
+| Statement with an unbreakable long string or comment | gives up on the whole statement and keeps it as written | formats it |
+| Comment in the middle of an expression or type | sometimes deletes it or gives up | always keeps it |
+| Long type in a `const` | opens the type on the same line and may overflow | table in 3.6 |
+| Condition or `match` scrutinee at the width boundary | forgets to count ` {` or `;` and overflows, or moves only `{` to the next line | counts it |
+| Closure whose parameters are broken | indents to align with a column | normal indentation |
+| Alignment of trailing comments | aligns only in some lists | aligns in slightly different places |
 
-**近似による差**。rustfmt は、外側の呼び出しが内側に「残り 60 桁」という予算を渡し、その中で**実際に組んだ行数**を比べる。arf は桁に依存しない属性だけで決めるので、次は一致しないことがある。
+**Differences from approximation**. In rustfmt, an outer call hands the inner one a budget of "60 columns left" and compares **the number of lines actually produced** within it. arf decides from column-independent attributes only, so the following may not match.
 
-- 1 引数の呼び出しが 3 段以上重なるとき、どの段を開くか
-- チェーンの「5 行以上なら続けて開く」の行数
-- `a.b().c(…)` を、引数で割るかチェーンで割るか
+- Which level opens when calls with a single argument are nested 3 or more deep
+- The line count in the chain rule "open in place if 5 lines or more"
+- Whether `a.b().c(…)` is broken at the arguments or at the chain
 
-### 3.9 却下した案: 幅を渡して試す方式
+### 3.9 Rejected: trying with a given width
 
-rustfmt と同じ手順を踏み、文字列の代わりに固定長の寸法を返して `(ノード, 残り幅, 字下げ)` で記憶する案。乱数生成の式と型では rustfmt と 12,871 件が一致し、出力の不一致は 0 件（試作だけの失敗 3 件）と最も忠実だった。[試作] 却下した理由は次の 3 つ。
+Follow the same steps as rustfmt, but return fixed-size measurements instead of strings and memoize them by `(node, remaining width, indent)`. On randomly generated expressions and types it matched rustfmt in 12,871 cases with 0 output mismatches (3 failures in the prototype only), making it the most faithful approach. [prototype] It was rejected for three reasons.
 
-- 似た式の入れ子で、評価回数が 8 段 509、12 段 1,590、40 段 20,286 と**線形より速く増える**。打ち切りの仕組みが別に要る。
-- 「失敗」を返す手順の写しなので、諦めない仕組みを外から足すことになる。
-- rustfmt の内部の都合を規則ごとに写すことになり、一貫した規則という目標に合わない。
+- On nested similar expressions the number of evaluations **grows faster than linearly**: 509 at depth 8, 1,590 at 12, 20,286 at 40. A separate cut-off mechanism would be needed.
+- It copies procedures that return "failure", so never giving up would have to be bolted on.
+- It copies rustfmt's internal circumstances rule by rule, which conflicts with the goal of consistent rules.
 
-### 3.9 トークンを変える設定
+### 3.10 Settings that change tokens
 
-`group_imports`、`imports_granularity`、`use_field_init_shorthand`、`format_code_in_doc_comments` は、整形の前に原文を書き換える（`src/rewrite.rs`）。本体は「入力のトークンを 1 度ずつ出す」ことを照合するので、増減はその外で済ませる。書き換えた後は読み直し、`use` で入る名前の集合、ほかのトークンの列、doc 以外のコメントが同じことを確かめる。どれも使わなければ、この段は動かない。
+`group_imports`, `imports_granularity`, `use_field_init_shorthand` and `format_code_in_doc_comments` rewrite the source before formatting (`src/rewrite.rs`). The formatter proper verifies that "every input token is printed exactly once", so adding and removing tokens happens outside it. After rewriting, the source is read again to check that the set of names brought in by `use`, the sequence of other tokens and all non-doc comments are unchanged. If none of these settings is used, this stage does not run.
 
-- `use` はパスに開いてから、共通の先頭を木にまとめる。`use a::b;` は型以外も入れるので、`a::b::{self}` にはしない。
-- 属性やコメントの付いた `use` はまとめず、分類だけをする。`Item` でも分けない（rustfmt は属性を複製して分ける）。
-- 後ろに空行のあるコメントは見出しとみなし、またがない。rustfmt は区別せずに動かす。
-- マクロの定義と引数の中、`rustfmt::skip` の中は書き換えない。
-- doc のコードは関数の本体として整形する。隠し行（`# `）はその間だけコメントにする。幅は、字下げと `/// ` を含めて `max_width` に収める（rustfmt は字下げを数えない）。構文として読めないもの、`text`、`ignore`、`compile_fail` は触らない。
+- `use` declarations are expanded into paths, then common prefixes are merged into a tree. `use a::b;` imports more than types, so it does not become `a::b::{self}`.
+- A `use` with an attribute or comment is not merged, only grouped. `Item` does not split it either (rustfmt duplicates the attribute and splits).
+- A comment followed by a blank line is treated as a heading and not moved across. rustfmt does not distinguish it and moves it.
+- Nothing is rewritten inside macro definitions, macro arguments or `rustfmt::skip`.
+- Code in doc comments is formatted as a function body. Hidden lines (`# `) are turned into comments while doing so. The width, including indentation and `/// `, is kept within `max_width` (rustfmt does not count the indentation). Blocks that do not parse, and `text`, `ignore` and `compile_fail` blocks, are not touched.
 
-## 4. 3 つの例
+## 4. Three examples
 
-`max_width = 30`。どれも 3.6 の表だけで決まる。期待値は `tests/better/const_*` にある。
+`max_width = 30`. All are determined by the tables in 3.6 alone. The expectations are in `tests/better/const_*`.
 
-### 4.1 `test_simple_1`: 形 3
+### 4.1 `test_simple_1`: form 3
 
-`const a: B<AAAAABBBBBCCCCCDD> =` は 31 桁で、形 2 は入らない。型から次の行に送ると 4 + 20 + ` = 0;` の 5 = 29 桁で収まる。
+`const a: B<AAAAABBBBBCCCCCDD> =` is 31 columns, so form 2 does not fit. Moving the type to the next line gives 4 + 20 + 5 for ` = 0;` = 29 columns.
 
 ```rust
 const a:
     B<AAAAABBBBBCCCCCDD> = 0;
 ```
 
-- 1 文字短い `test_simple_0` は形 2 がちょうど 30 桁で収まり、rustfmt と同じく値だけが次の行へ行く。
-- `B<AAAAABBBBBCCCCCDDDDDDD>` のように長い型は、形 3 が 34 桁、形 4 も最長の行が 31 桁ではみ出す。同じ行で開けば 27 桁に収まるので形 5 になり、rustfmt と同じになる。
+- `test_simple_0`, one character shorter, fits form 2 in exactly 30 columns, and only the value moves to the next line, as in rustfmt.
+- For a longer type such as `B<AAAAABBBBBCCCCCDDDDDDD>`, form 3 is 34 columns and the longest line of form 4 is 31, both too wide. Opening on the same line fits in 27 columns, giving form 5, the same as rustfmt.
 
-### 4.2 `test_simple_4` から G を 1 つ減らしたもの: 形 4
+### 4.2 `test_simple_4` with one G removed: form 4
 
-rustfmt の `    >::D<CC, DD, EE, FF, GGGG> =` は 32 桁で、上限を超える。型を次の行に組むときだけ ` =` の 2 桁を差し引いていない。[原典] arf は型から次の行に送った後、左から順に決める。
+rustfmt's `    >::D<CC, DD, EE, FF, GGGG> =` is 32 columns, over the limit. It does not subtract the 2 columns of ` =` only when laying out the type on the next line. [source] After moving the type to the next line, arf decides from left to right.
 
-1. `<A<BBB, CCC, DDD>>::C<BBBB>` と、続く `::D<`（`tail`）は 4 + 27 + 4 = 35 桁で入らない。`C<>` を開く。
-2. `    >::D<CC, DD, EE, FF, GGGG>` に `tail` の ` = 0;` を足すと入らない。`D<>` を開く。
+1. `<A<BBB, CCC, DDD>>::C<BBBB>` and the following `::D<` (`tail`) are 4 + 27 + 4 = 35 columns and do not fit. Open `C<>`.
+2. `    >::D<CC, DD, EE, FF, GGGG>` plus the `tail` ` = 0;` does not fit. Open `D<>`.
 
 ```rust
 const a:
@@ -295,9 +295,9 @@ const a:
     > = 0;
 ```
 
-### 4.3 `test_simple_5`: 形 4
+### 4.3 `test_simple_5`: form 4
 
-rustfmt は `B<CC, DD, EE>` を平らに確定した後、`::FFFFFFFFFF` が入らずに失敗し、原文をそのまま返す。arf では、`B<…>` の判断に `tail` として `::FFFFFFFFFF = 0;` が最初から含まれる。次の行でも 4 + 33 桁で入らないので `B<>` を開く。
+rustfmt settles `B<CC, DD, EE>` flat, then fails because `::FFFFFFFFFF` does not fit, and returns the source unchanged. In arf, the decision about `B<…>` includes `::FFFFFFFFFF = 0;` as `tail` from the start. It does not fit on the next line either (4 + 33 columns), so `B<>` is opened.
 
 ```rust
 const a:
@@ -308,55 +308,54 @@ const a:
     >::FFFFFFFFFF = 0;
 ```
 
-## 5. 出力の安全確認
+## 5. Output safety check
 
-書き込む前に毎回、メモリ上で行う（`src/verify.rs`）。
+Done in memory every time before writing (`src/verify.rs`).
 
-1. プリンタは、出したトークンとコメントの番号を記録する。入力のトークンとコメントが**ちょうど 1 度ずつ**、並べ替えてよい範囲（`use` と `mod`）を除いて元の順に出ていること。
-2. 出力をもう一度字句解析し、記録どおりのトークンの列になること。文字列の途中で切れた、`+=` が離れた、行コメントが後ろのコードを飲み込んだ、といった誤りはここで見つかる。
+1. The printer records the indices of the tokens and comments it prints. Every input token and comment must appear **exactly once**, in the original order except within ranges that may be reordered (`use` and `mod`).
+2. The output is lexed again and must give the recorded token sequence. Errors such as a string cut in the middle, `+=` split apart, or a line comment swallowing the code after it are caught here.
 
-落としたり足したりしてよいのは、`,` `;` `()` `{}` `|` `:` `<>` と、空の `where`、統合した `derive` の境目だけである。失敗したら書き込まず、内部エラーとして終了コード 2 で知らせる。費用は全体の 1〜2 割で、字句解析 1 回と線形の比較だけである。
+The only things that may be dropped or added are `,` `;` `()` `{}` `|` `:` `<>`, empty `where` clauses, and the boundaries of merged `derive`s. On failure nothing is written and arf reports an internal error with exit code 2. The cost is 10–20% of the total: one lexing pass and a linear comparison.
 
-構文木までは比べない。`{}` や `()` の増減の正しさは、テストの rustfmt との比較で確かめる。
+Syntax trees are not compared. That `{}` and `()` are added and removed correctly is verified by comparing with rustfmt in the tests.
 
-## 6. 性能
+## 6. Performance
 
-Apple M4（10 コア）、`bench/run.py` の中央値。
+Apple M4 (10 cores), medians from `bench/run.py`.
 
-| 種目 | arf | rustfmt | 比 |
+| Workload | arf | rustfmt | Ratio |
 |---|---|---|---|
-| `fn main() { return; }` だけの 1 ファイル | 3.1 ms | 19.7 ms | 6 倍 |
-| 約 500 行の 1 ファイル | 3.8 ms | 21.8 ms | 6 倍 |
-| 約 10 万行の 1 ファイル | 78 ms | 414 ms | 5 倍 |
-| 1,091 ファイル（50 万行）を `--check` | 64 ms | 1,702 ms | 26 倍 |
-| 1,091 ファイルを書き換え | 130 ms | 1,891 ms | 15 倍 |
-| 2,000 個のチェーン | 5.6 ms | 337 ms | 60 倍 |
-| 500 段の関数呼び出し | 3.9 ms | 30 秒で打ち切り | |
+| one file with only `fn main() { return; }` | 3.1 ms | 19.7 ms | 6x |
+| one file of about 500 lines | 3.8 ms | 21.8 ms | 6x |
+| one file of about 100,000 lines | 78 ms | 414 ms | 5x |
+| `--check` on 1,091 files (500,000 lines) | 64 ms | 1,702 ms | 26x |
+| rewriting 1,091 files | 130 ms | 1,891 ms | 15x |
+| chain of 2,000 calls | 5.6 ms | 337 ms | 60x |
+| function calls 500 deep | 3.9 ms | stopped after 30 s | |
 
-- 並列化はファイル単位で、大きいファイルから順に配る。`std::thread::scope` と `AtomicUsize` 1 つで足りる。
-- 変化があったファイルだけ、一時ファイルに書いてから置き換える。
-- 設定ファイルと `Cargo.toml` の探索結果はディレクトリごとに記憶する。
-- `unsafe` は使っていない。1 ファイルの処理では整形（IR の構築と出力）が半分強を占める。
+- Parallelism is per file, handing out large files first. `std::thread::scope` and one `AtomicUsize` are enough.
+- Only files that change are written, to a temporary file which then replaces the original.
+- The results of searching for config files and `Cargo.toml` are cached per directory.
+- No `unsafe` is used. When processing one file, formatting (IR construction and printing) takes a little more than half of the time.
 
 ## 7. wasm
 
-- 核は `arf::format(原文, 設定) -> Result<String, Error>` で、ファイル、スレッド、時刻、環境変数に触れない。
-- `demo/` は `wasm32-unknown-unknown` 向けの薄い殻で、大きさは約 540 KB（gzip で 180 KB）。
-- 再帰は構文解析と IR の構築にあるので、wasm では入れ子の上限を低くして、スタックがあふれる前に誤りを返す。CI で確かめる。
+- The core is `arf::format(source, config) -> Result<String, Error>`, which touches no files, threads, clock or environment variables.
+- `demo/` is a thin wrapper for `wasm32-unknown-unknown`, about 540 KB (180 KB gzipped).
+- Parsing and IR construction recurse, so wasm has a lower nesting limit and returns an error before the stack overflows. CI checks this.
 
-## 8. 未対応
+## 8. Not supported
 
-- style edition 2027 に固有の規則（2024 と同じに扱う）
-- `macro` 2.0 の定義
-- README の表にない設定。見た目の細かい好みは一貫した規則を崩し、コメントや文字列を書き換えるもの（`wrap_comments` など）は内容を変えるので、足さない
-- `cargo fmt` に当たるもの（ディレクトリを渡せば中の `*.rs` をすべて整形する）
+- Rules specific to style edition 2027 (treated like 2024)
+- `macro` 2.0 definitions
+- Settings not in the README table. Fine-grained cosmetic preferences break the consistency of the rules, and those that rewrite comments or strings (such as `wrap_comments`) change the content, so they are not added
 
-## 9. 参考
+## 9. References
 
-- rustfmt: <https://github.com/rust-lang/rustfmt>（`src/overflow.rs` `chains.rs` `pairs.rs` `lists.rs` `expr.rs` `matches.rs` `closures.rs` `items.rs` `macros.rs`）
+- rustfmt: <https://github.com/rust-lang/rustfmt> (`src/overflow.rs` `chains.rs` `pairs.rs` `lists.rs` `expr.rs` `matches.rs` `closures.rs` `items.rs` `macros.rs`)
 - Biome: <https://github.com/biomejs/biome/tree/main/crates/biome_formatter>
 - Ruff: <https://github.com/astral-sh/ruff/tree/main/crates/ruff_formatter>
-- Oxfmt: <https://github.com/oxc-project/oxc/tree/main/crates>（`oxc_formatter_core`、`oxc_formatter`）
-- rust-analyzer のパーサ: <https://github.com/rust-lang/rust-analyzer/tree/master/crates/parser>
+- Oxfmt: <https://github.com/oxc-project/oxc/tree/main/crates> (`oxc_formatter_core`, `oxc_formatter`)
+- rust-analyzer's parser: <https://github.com/rust-lang/rust-analyzer/tree/master/crates/parser>
 - Porncharoenwase, Pombrio, Torlak, "A Pretty Expressive Printer", OOPSLA 2023: <https://arxiv.org/abs/2310.01530>
-- dart_style の探索器: <https://dart.googlesource.com/dart_style/+/refs/heads/main/lib/src/back_end/solver.dart>
+- The dart_style solver: <https://dart.googlesource.com/dart_style/+/refs/heads/main/lib/src/back_end/solver.dart>

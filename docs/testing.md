@@ -1,150 +1,128 @@
-# テストとベンチマーク
+# Tests and benchmarks
 
-実装言語にも内部構造にも依存しないように、すべて `arf` コマンドを外から呼んで確かめます。必要なものは Python 3.11 以降と、基準になる rustfmt です。
+So that they depend on neither the implementation language nor the internal structure, all tests call the `arf` command from outside. They need Python 3.11 or later and a reference rustfmt.
 
 ```bash
-rustup toolchain install 1.100.1 --profile minimal -c rustfmt   # 基準の rustfmt（既定は変えない）
-tests/corpus.py                                                 # 外部コーパスを取得（tests/.cache、約 70MB）
+rustup toolchain install 1.100.1 --profile minimal -c rustfmt   # reference rustfmt (leaves the default unchanged)
+tests/corpus.py                                                 # fetch the external corpora (tests/.cache, about 70 MB)
 
-tests/run.py --arf ./arf                 # 全部門
-tests/run.py --arf ./arf better cli      # 部門を選ぶ
-tests/run.py --arf ./arf --no-corpus     # リポジトリ内のケースだけ。rustfmt もコーパスも不要
+tests/run.py --arf ./arf                 # all divisions
+tests/run.py --arf ./arf better cli      # selected divisions
+tests/run.py --arf ./arf --no-corpus     # in-repository cases only; needs neither rustfmt nor the corpora
 tests/run.py --arf ./arf --filter long_string --show 20
-tests/run.py oracle                      # 期待値そのものを基準 rustfmt と照合（arf は不要）
-tests/selfcheck.py                       # スイートが壊れた実装を見逃さないことの確認
-bench/run.py --arf ./arf                 # ベンチマーク
+tests/run.py oracle                      # check the expectations against the reference rustfmt (no arf needed)
+tests/selfcheck.py                       # check that the suite does not let a broken implementation pass
+bench/run.py --arf ./arf                 # benchmarks
 ```
 
-対象は `--arf`、環境変数 `ARF`、`PATH` の `arf` の順に探します。基準の rustfmt は環境変数 `RUSTFMT` で差し替えられますが、バージョンが違えば止まります。
+The binary under test is taken from `--arf`, the `ARF` environment variable, or `arf` on `PATH`, in that order. The `RUSTFMT` environment variable overrides the reference rustfmt, but a different version is an error.
 
-## CLI の契約
+## CLI contract
 
-```
-arf format [--check] [--edition E] [--style-edition E] [--config KEY=VALUE,...] <PATH>...
-arf format [同上] -
-```
+The behavior of the command line (files, directories, stdin, exit codes, config discovery) is specified in [cli.md](cli.md). `tests/cli/contract.py` checks it item by item.
 
-| 項目 | 決まり |
-|---|---|
-| ファイル | その場で書き換え、標準出力には何も出さない。整形済みなら触らない（mtime も変えない）。権限を保つ |
-| ディレクトリ | 再帰的に `*.rs` を整形する。`target` と、`.` で始まるものは飛ばす |
-| `mod foo;` | たどらない。整形するのは指定されたものだけ（rustfmt と違う点） |
-| `-` | 標準入力を整形して標準出力に出す。ほかのパスとは併用できない |
-| `--check` | 書き換えない。整形が必要なファイルのパスを 1 行ずつ標準出力に出す。`-` のときは何も出さない |
-| 終了コード | `0` 成功、`1` `--check` で整形が必要、`2` エラー（構文、入出力、使い方）。`2` が `1` に優先する |
-| 構文エラー | 入力を一切変えず、stderr に `パス:行:桁: 説明` を出す（標準入力なら `<stdin>`）。標準出力は空。残りのファイルは続ける |
-| UTF-8 でない入力 | 構文エラーと同じ扱い |
-| edition | コマンドライン、最も近い `Cargo.toml`、設定ファイルの順（`cargo fmt` と同じ優先順位）。どこにもなければ 2024。style edition の省略時は edition と同じ |
-| 設定 | README の表のもの。意味と既定値は rustfmt と同じで、違いは設計文書の 3.9 |
-| `ignore` | 設定ファイルだけで指定する。当てはまるファイルは、直接渡されても黙って飛ばす |
-| 設定ファイル | 対象から親へたどって最初に見つかった `rustfmt.toml` / `.rustfmt.toml`（標準入力ならカレントから）。コマンドラインが優先 |
-| 未知の設定 | コマンドラインではエラー、設定ファイルでは警告して無視。値が arf の動作と同じなら警告しない |
-| 改行コード | CRLF のファイルは CRLF のまま。BOM は取り除く |
+## Divisions
 
-`tests/cli/contract.py` が 1 項目ずつ確かめます。
-
-## 部門
-
-| 部門 | 確かめること | 失敗の条件 |
+| Division | What it checks | Fails on |
 |---|---|---|
-| `cli` | 上の契約 | 1 件でも違反 |
-| `safety` | 整形しても内容が変わらず、結果が安定していること | 1 件でも違反 |
-| `better` | rustfmt の結果が最善でないケースで、期待値どおりになること | 1 件でも不一致 |
-| `parity` | rustfmt にどれだけ近いか | 行一致率が下限未満 |
+| `cli` | the [CLI contract](cli.md) | any violation |
+| `safety` | formatting does not change the content, and the result is stable | any violation |
+| `better` | cases where rustfmt's result is not the best one give the expected result | any mismatch |
+| `parity` | how close the output is to rustfmt's | line match rate below the minimum |
 
 ### safety
 
-実在コード、その改行を崩したもの、rustfmt 自身のテストのすべてについて、次を確かめます。
+For all of the real code, the same code with its line breaks removed, and rustfmt's own tests, it checks that:
 
-- 構文として正しい入力を受理する
-- トークンの列とコメントが保存される。カンマ、セミコロン、括弧の増減、`use` / `mod` の並べ替え、`derive` の統合など、rustfmt の規則が行う変更は許す
-- 出力をもう一度整形しても変わらない
+- syntactically valid input is accepted
+- the token sequence and the comments are preserved. Changes made by rustfmt's rules are allowed: adding or removing commas, semicolons and brackets, reordering `use` / `mod`, merging `derive`
+- formatting the output again does not change it
 
-判定には `tests/lib/rustlex.py` の小さな字句解析器を使います。カンマや括弧の増減は無視するため、そこだけを壊す変更（`(a + b) * c` の括弧を外すなど）は safety では見つけられません。
+The check uses the small lexer in `tests/lib/rustlex.py`. It ignores added and removed commas and brackets, so safety cannot detect a change that only breaks those (such as dropping the parentheses in `(a + b) * c`).
 
 ### better
 
-`tests/better/<名前>/` に次を置きます。
+`tests/better/<name>/` contains:
 
-- `input.rs`、`expected.rs`（arf の期待値）、`rustfmt.rs`（基準 rustfmt の実際の出力）
-- `case.toml`: `principle`（どの原則によるか）、`reason`、設定、出典
-- `case.toml` の `[witness]`（任意）: 期待値の裏付け。rustfmt がつまずく原因を取り除く置換で、置換後の入力を rustfmt に通すと、置換後の期待値と一致しなければならない。「長い文字列を短くすれば rustfmt も同じ形にする」ことを示し、期待値が好みでないことを保証する
+- `input.rs`, `expected.rs` (what arf should print) and `rustfmt.rs` (what the reference rustfmt actually prints)
+- `case.toml`: `principle` (which principle applies), `reason`, config and source
+- `[witness]` in `case.toml` (optional): evidence for the expectation. It is a set of replacements that removes what trips rustfmt up. rustfmt applied to the replaced input must give the replaced expectation. This shows, for example, that "rustfmt produces the same shape if the long string is shortened", so the expectation is not a matter of taste
 
-原則は `tests/better/principles.toml` にあり、**そこにない理由で rustfmt と違う結果を期待値にはできません**。
+The principles are listed in `tests/better/principles.toml`. **No expected output may differ from rustfmt for a reason that is not listed there.**
 
-1. `keep-content`: コメントもトークンも消さず、動かして意味を変えない
-2. `never-give-up`: 正しいコードは必ず整形する。整形できない部分があってもその周りは整形し、結果は入力の空白に左右されない
-3. `fit-width`: 幅に収まる配置があるなら、はみ出す配置を選ばない
-4. `comments-stay-inline`: 行内コメントを足しても、足す前と同じ場所で折る
-5. `outside-in`: 収まらないときは構文の外側から順に割り、外側で足りれば内側は開かない
+1. `keep-content`: never delete a comment or a token, and never move one so that its meaning changes
+2. `never-give-up`: always format valid code. If one part cannot be formatted, format everything around it, independently of the input's whitespace
+3. `fit-width`: if a layout fits within the width, never choose one that overflows
+4. `comments-stay-inline`: adding an inline comment does not move the line breaks
+5. `outside-in`: break from the outermost syntax inwards; if the outer level is enough, leave the inner one closed
 
-`input.rs` だけでなく、空白を乱した入力、期待値そのもの、（内容が失われていなければ）rustfmt の出力からも、同じ期待値になることを求めます。
+The same expected output is required not only from `input.rs` but also from the input with perturbed whitespace, from the expected output itself, and from rustfmt's output (if it lost no content).
 
 ### parity
 
-arf は rustfmt の貪欲な判断を完全には再現しません。どれだけ近いかを測り、違いを把握しておくための部門です。
+arf does not reproduce every greedy decision of rustfmt. This division measures how close it is and keeps track of the differences.
 
-**主指標**は、実在コードを基準 rustfmt で整形したものを入力とした行一致率です。「rustfmt を使っているプロジェクトが arf に乗り換えたとき、どれだけ差分が出るか」に当たります。**参考指標**として、改行を崩した入力を両者に整形させたときの一致率も出します。
+The **main metric** is the line match rate when the input is real code formatted by the reference rustfmt. It answers: "how much diff does a project that uses rustfmt get when it switches to arf?" As a **secondary metric**, it also reports the match rate when both format the input with its line breaks removed.
 
-行一致率の計算:
+The line match rate is computed as follows:
 
-- rustfmt の出力と arf の出力を行単位で比べ（Python の `difflib`）、一致した行と、連続する差分の塊に分ける
-- 数えるのは空白だけの行を除いた行数
-- 塊の大きさ = max(rustfmt 側の行数, arf 側の行数)。空行だけの違いは 1 行と数える
-- **一致率 = 一致した行数 ÷（一致した行数 + 塊の大きさの合計）**。全体の値は、ファイルごとの率の平均ではなく行数の合計から求める
-- arf がエラーになったファイルは、全行が不一致
+- compare rustfmt's and arf's output line by line (Python's `difflib`), splitting them into matching lines and runs of differences (hunks)
+- only lines that are not blank are counted
+- hunk size = max(lines on the rustfmt side, lines on the arf side). A difference in blank lines only counts as 1 line
+- **match rate = matching lines ÷ (matching lines + sum of hunk sizes)**. The overall value is computed from the line totals, not as the average of per-file rates
+- if arf fails on a file, all of its lines count as mismatched
 
-合格の下限は `tests/parity/targets.toml` の `min_line_match`（最初の目標は 99%）で、`--min-match` で一時的に変えられます。比べるのは**生の値**です。登録を増やしても合格しやすくはなりません。
+The minimum to pass is `min_line_match` in `tests/parity/targets.toml` (the initial goal was 99%). `--min-match` overrides it temporarily. The **raw value** is compared: registering differences does not make it easier to pass.
 
-**差分の分類。** `tests/parity/deviations.toml` に、差分の塊の分類を登録します。
+**Classifying differences.** Diff hunks are classified in `tests/parity/deviations.toml`.
 
 ```toml
 [[deviation]]
-kind = "intended"            # intended（意図した違い）か fix（直すべき違い）
-principle = "outside-in"     # intended では必須
-reason = "型を次の行へ送れば収まる"
-rustfmt_re = 'const \w+: \w+<\n.*\n> = \w+;'   # 塊の rustfmt 側。固定文字列なら rustfmt
-arf_re = 'const \w+:\n    \w+<\w+> = \w+;'     # 塊の arf 側。固定文字列なら arf
-# file = "ripgrep/crates/…"  # 省略するとすべてのファイル
+kind = "intended"            # intended (deliberate difference) or fix (difference to remove)
+principle = "outside-in"     # required for intended
+reason = "fits if the type moves to the next line"
+rustfmt_re = 'const \w+: \w+<\n.*\n> = \w+;'   # rustfmt side of the hunk; rustfmt for a literal string
+arf_re = 'const \w+:\n    \w+<\w+> = \w+;'     # arf side of the hunk; arf for a literal string
+# file = "ripgrep/crates/…"  # omit to apply to every file
 ```
 
-塊は共通の字下げを除いてから全体を照合します。結果には生の一致率と、意図した違いを一致とみなした「分類後」の値を並べて出します。rustfmt が整形を諦めた箇所での違いは、自動的に意図した違いになります。未分類と直すべき違いは、似た形ごとにまとめて `tests/.cache/parity-diffs.txt` に多い順で書き出します。
+A hunk is matched as a whole after removing its common indentation. The report shows the raw match rate next to the "classified" value, which treats intended differences as matches. Differences where rustfmt gave up are classified as intended automatically. Unclassified differences and ones to fix are grouped by shape and written to `tests/.cache/parity-diffs.txt`, most frequent first.
 
-**小さなケース**（`tests/parity/*.in.rs` と rustfmt 自身のテスト）は回帰検知用で、不一致でも失敗にはしません。`--update-baseline` で一致しているものを `baseline.txt` に記録すると、以後それが外れたときに「回帰」と表示します。
+**Small cases** (`tests/parity/*.in.rs` and rustfmt's own tests) detect regressions; a mismatch is not a failure. `--update-baseline` records the matching ones in `baseline.txt`; from then on, one that stops matching is reported as a regression.
 
-### rustfmt が諦めた箇所の見つけ方
+### Finding where rustfmt gave up
 
-rustfmt は、整形できない部分を何も言わずに入力のまま出力します。それを期待値にしないよう、入力の改行位置とコメントを変えずに空白だけを増やし、もう一度整形します。本当に整形していれば結果は同じなので、変わった行が諦めた箇所です。マクロの中、属性、`#[rustfmt::skip]` の範囲は、そのまま残すのが正しいので空白を増やしません。
+rustfmt silently prints the input as is for parts it cannot format. To keep that out of the expectations, the input is formatted a second time with extra spaces added, without touching line breaks or comments. If rustfmt really formatted, the result is the same; lines that change are places where it gave up. No spaces are added inside macros, attributes or `#[rustfmt::skip]` regions, where leaving the text alone is correct.
 
-### 部門どうしの整合
+### Consistency between divisions
 
-`tests/run.py oracle` が次を確かめます。
+`tests/run.py oracle` checks that:
 
-- `parity/*.out.rs` と `better/*/rustfmt.rs` が、基準 rustfmt のいまの出力と同じ
-- better の期待値が、rustfmt と違い、構文として正しく、内容を保ち、幅を守り、`[witness]` に裏付けられている。幅を超えてよいのは `overflow = true` のケースだけ
-- 同じ設定、同じトークン列の項目に対して、parity と better が違う期待値を持っていない（登録済みの違いを除く）
-- 登録に理由と原則がある
+- `parity/*.out.rs` and `better/*/rustfmt.rs` equal what the reference rustfmt prints now
+- each expectation in better differs from rustfmt, is valid syntax, preserves the content, respects the width and is backed by its `[witness]`. Only cases with `overflow = true` may exceed the width
+- parity and better do not expect different results for an item with the same config and token sequence (registered differences excepted)
+- every registered difference has a reason and a principle
 
-最後の整合は「同じコード」だけを比べます。better の規則が別のコードで parity の差になることは防げず、それは差分の分類で扱います。
+The last check only compares identical code. It cannot prevent a rule from better from showing up as a parity difference in other code; the classification of differences handles that.
 
-基準の rustfmt を上げるときは、`tests/lib/common.py` のバージョンと `tests/corpus.toml` を変え、`tests/run.py oracle` の失敗を見てから `--bless` で記録を更新します。
+To move to a newer reference rustfmt, change the version in `tests/lib/common.py` and `tests/corpus.toml`, look at the failures of `tests/run.py oracle`, then update the records with `--bless`.
 
-## コーパス
+## Corpora
 
-rustfmt 自身のテストと、ripgrep、serde、regex、tokio を使います（ベンチマークには rust-analyzer も）。`tests/corpus.toml` に固定したコミットを取得し、リポジトリには含めません。rustfmt のテストのうち、契約にない設定を使うものは対象外です。
+rustfmt's own tests, ripgrep, serde, regex and tokio (plus rust-analyzer for benchmarks). The commits pinned in `tests/corpus.toml` are fetched; they are not part of this repository. rustfmt tests that use settings outside the contract are excluded.
 
-## ベンチマーク
+## Benchmarks
 
-`bench/run.py` が arf と rustfmt を交互に動かし、経過時間の中央値と最小値、ピークメモリを出します。
+`bench/run.py` alternates between arf and rustfmt and reports the median and minimum wall time and the peak memory.
 
-| 種目 | 見るもの |
+| Workload | What it measures |
 |---|---|
-| `startup` | `fn main() { return; }` だけの 1 ファイル。起動コスト |
-| `typical` | 約 500 行の実在ファイル。保存時の整形に相当 |
-| `huge` | 約 10 万行の 1 ファイル。単純な処理量 |
-| `many_check`、`many_write` | 多数のファイル。並列化と入出力 |
-| `nested_*` | rustfmt でも整形できる深さの入れ子。指数的に遅くならないこと |
-| `deep_*` | 500 段の入れ子。スタックがあふれないこと |
-| `long_*` | 長い式。二乗の処理が混ざっていないこと |
+| `startup` | one file with only `fn main() { return; }`: startup cost |
+| `typical` | one real file of about 500 lines, like format-on-save |
+| `huge` | one file of about 100,000 lines: raw throughput |
+| `many_check`, `many_write` | many files: parallelism and I/O |
+| `nested_*` | nesting at depths rustfmt can still format: no exponential slowdown |
+| `deep_*` | 500 levels of nesting: no stack overflow |
+| `long_*` | long expressions: no quadratic work |
 
-速さは、出力の行数も合わせて比べてください。rustfmt は手に負えない入力を整形せずに返すことがあり、その場合は行数が極端に少なく、時間も短くなります。rustfmt は多数のファイルを 1 プロセス、1 スレッドで処理します。結果を残すときは `--save FILE` を使います。`bench/baseline-rustfmt.json` は rustfmt だけを測った記録で、測定時の負荷も含みます。ほかの作業と同時に測った値は比較に使わないでください。
+When comparing speed, compare the number of output lines too. rustfmt sometimes returns input it cannot handle without formatting it; then the line count is far smaller and the time shorter. rustfmt processes many files in one process on one thread. Use `--save FILE` to keep the results. `bench/baseline-rustfmt.json` records a run of rustfmt alone, including the machine load at the time. Do not compare numbers measured while other work was running.

@@ -1,140 +1,140 @@
-# arf の実装言語
+# Implementation language of arf
 
-調査日: 2026-12-22。「実測」はこのマシン（Apple M4、10 コア）で動かして確かめたこと、「伝聞」は公式サイトやリポジトリの記述です。
+Surveyed on 2026-12-22. "Measured" means run and checked on this machine (Apple M4, 10 cores); "reported" means stated on an official site or repository.
 
-## 決定（2026-12-22）
+## Decision (2026-12-22)
 
-**arf は Rust で書きます。** 以下の調査では MoonBit を推薦しましたが、採用しませんでした。
+**arf is written in Rust.** The survey below recommended MoonBit, but the recommendation was not adopted.
 
-- 計測した MoonBit、Zig、Odin、Roc に、Rust を明確に上回る総合的な利点はありませんでした。MoonBit の決め手は、新しい言語を AI で試す面白さでした。
-- スレッドによる並列化とメモリ配置の制御が、そのまま使えます。
-- 利用者が使う言語と同じなので、導入も開発への参加もしやすく、arf 自身のコードを arf で整形できます。
-- テスト時に、既存の Rust のパーサや字句解析器と結果を突き合わせられます。
+- MoonBit, Zig, Odin and Roc, as measured, had no overall advantage clearly beyond Rust. What tipped the balance toward MoonBit was the interest of trying a new language with AI.
+- Thread parallelism and control over memory layout are available as is.
+- It is the language the users write, so installing and contributing are easy, and arf can format its own code.
+- Tests can compare results against existing Rust parsers and lexers.
 
-方針:
+Policy:
 
-- 安定版の Rust だけでビルドします。`rustc_private` は使いません。
-- 本体の依存クレートは最小限にします。
-- wasm 向けのビルドを最初から CI で確認します。
+- Build with stable Rust only. Do not use `rustc_private`.
+- Keep dependencies of the core to a minimum.
+- Check the wasm build in CI from the start.
 
-以下は、決定前の調査記録です。
+What follows is the survey as written before the decision.
 
-## 調査時の推薦
+## Recommendation at the time of the survey
 
-**MoonBit を推薦します。次点は Zig です。**
+**MoonBit is recommended, with Zig second.**
 
-MoonBit を選ぶ理由:
+Reasons for MoonBit:
 
-- 字句解析の速度が Rust と並びました（実測、下表）。
-- 値の範囲や配列を直接書けるパターンマッチと、網羅性の検査があり、AST を扱いやすい言語です。メモリ安全でもあります。
-- 同じソースからネイティブと wasm の両方が出て、両方が正しく動きました（実測）。
-- 2026-11-26 に 1.0 のリリース候補が出て、正式版までは不具合修正だけになると宣言されています（伝聞）。破壊的変更で時間を失う危険が、他の若い言語より小さい時期です。
-- AI エージェントによる開発を明確に狙った言語です。型検査は 0.15 秒で返りました（実測）。AI 開発の体験を測るという目的に最も合います。
+- Lexing speed was on par with Rust (measured, table below).
+- It has pattern matching that can express value ranges and arrays directly, with exhaustiveness checking, which makes ASTs easy to handle. It is also memory safe.
+- Both native and wasm come out of the same source, and both ran correctly (measured).
+- A 1.0 release candidate came out on 2026-11-26, with the announcement that only bug fixes follow until the final release (reported). The risk of losing time to breaking changes is smaller than for other young languages.
+- It explicitly targets development by AI agents. Type checking returned in 0.15 s (measured). It best serves the purpose of gauging the AI development experience.
 
-## 実測
+## Measurements
 
-課題は Rust ソースの字句解析（ネストしたブロックコメント、raw string、raw 識別子、ライフタイムと文字リテラルの区別）と、括弧の対応から木を作って畳み込む処理です。入力は cargo のレジストリにある実在のコード 880 ファイルを連結した 8.0 MB、約 121 万トークンです。
+The task was to lex Rust source (nested block comments, raw strings, raw identifiers, telling lifetimes from character literals) and to build a tree from matching brackets and fold it. The input was 880 real files from the cargo registry concatenated: 8.0 MB, about 1.21 million tokens.
 
-**表の全実装で、トークン数、種類別の個数、全トークンの位置と種類のハッシュ、木のハッシュが一致しました。** 突き合わせたのは候補どうしだけで、rustc の字句解析器とは比べていません。
+**All implementations in the table agreed on the number of tokens, the count per kind, a hash of every token's position and kind, and a hash of the tree.** They were only compared with each other, not with rustc's lexer.
 
-| 言語（版） | 字句解析 | 木の構築 | 起動込みの最短実行 | 最大メモリ | バイナリ |
+| Language (version) | Lexing | Tree building | Fastest run including startup | Peak memory | Binary |
 |---|---|---|---|---|---|
-| Rust 1.100.1（基準） | 10.7 ms（748 MB/s） | 16.3 ms | 2.1 ms | 76 MB | 438 KB |
-| **MoonBit 1.0.0-rc2** | 10.9 ms（737 MB/s） | 18.4 ms | 2.6 ms | 68 MB | 564 KB |
-| MoonBit（値型を使わない初版） | 16.7 ms（479 MB/s） | 18.9 ms | 2.7 ms | 68 MB | 564 KB |
-| Zig 0.17.1 ReleaseSafe | 11.0 ms（729 MB/s） | 11.0 ms | 2.3 ms | 120 MB | 534 KB |
-| Zig 0.17.1 ReleaseFast | 12.9 ms（623 MB/s） | 8.1 ms | 2.3 ms | 119 MB | 405 KB |
-| Odin dev-2026-12 | 12.6 ms（635 MB/s） | 14.4 ms | 2.1 ms | 130 MB | 310 KB |
-| Roc 0.1.0 | 10.5 ms（765 MB/s） | 37.8 ms | 2.5 ms | 105 MB | 3.0 MB |
+| Rust 1.100.1 (baseline) | 10.7 ms (748 MB/s) | 16.3 ms | 2.1 ms | 76 MB | 438 KB |
+| **MoonBit 1.0.0-rc2** | 10.9 ms (737 MB/s) | 18.4 ms | 2.6 ms | 68 MB | 564 KB |
+| MoonBit (first version without value types) | 16.7 ms (479 MB/s) | 18.9 ms | 2.7 ms | 68 MB | 564 KB |
+| Zig 0.17.1 ReleaseSafe | 11.0 ms (729 MB/s) | 11.0 ms | 2.3 ms | 120 MB | 534 KB |
+| Zig 0.17.1 ReleaseFast | 12.9 ms (623 MB/s) | 8.1 ms | 2.3 ms | 119 MB | 405 KB |
+| Odin dev-2026-12 | 12.6 ms (635 MB/s) | 14.4 ms | 2.1 ms | 130 MB | 310 KB |
+| Roc 0.1.0 | 10.5 ms (765 MB/s) | 37.8 ms | 2.5 ms | 105 MB | 3.0 MB |
 
-- 60 回（5 回 × 12 巡）の最小値です。実装を交互に走らせました。他の作業が同時に動いていたため（負荷平均 16〜20）、1 割程度の差は意味を持ちません。
-- Zig と Odin はアリーナ、Rust、MoonBit、Roc は各言語の普通の確保方法です。メモリの差はこの違いを含みます。
-- 起動の列にはプロセス生成の時間も含まれます。
+- Minimum of 60 runs (12 rounds of 5). Implementations were run alternately. Other work was running at the same time (load average 16–20), so differences of around 10% mean nothing.
+- Zig and Odin use arenas; Rust, MoonBit and Roc use each language's ordinary allocation. The memory differences include this.
+- The startup column includes process creation time.
 
-### ビルドと wasm
+### Builds and wasm
 
-| 言語 | 最適化ビルド | 型検査 | wasm |
+| Language | Optimized build | Type check | wasm |
 |---|---|---|---|
-| Rust | 2.2 秒 | 測っていない | 試していない |
-| MoonBit | 2.0 秒 | 0.15 秒 | 動作、205 KB、434 MB/s（付属の `moonrun`） |
-| Zig | 4.5 秒（デバッグは 1.3 秒） | 0.2 秒 | 動作、1.2 MB、406 MB/s（Node の WASI） |
-| Odin | 7.8 秒（CPU 時間は 2.7 秒） | 0.05 秒 | `wasm-ld` がなく失敗。導入して再試行はしていない |
-| Roc | 初回 29 秒（依存の取得を含む。CPU 時間は 4 秒） | 0.16 秒 | 使った基盤 `basic-cli` が非対応のため試していない |
+| Rust | 2.2 s | not measured | not tried |
+| MoonBit | 2.0 s | 0.15 s | works, 205 KB, 434 MB/s (bundled `moonrun`) |
+| Zig | 4.5 s (debug 1.3 s) | 0.2 s | works, 1.2 MB, 406 MB/s (Node's WASI) |
+| Odin | 7.8 s (2.7 s of CPU time) | 0.05 s | failed for lack of `wasm-ld`; not installed and retried |
+| Roc | 29 s the first time (including fetching dependencies; 4 s of CPU time) | 0.16 s | not tried, because the platform used, `basic-cli`, does not support it |
 
-MoonBit の最適化ビルドは 2 秒前後が 2 回ありましたが、負荷が高い間は 12〜36 秒かかった回もあります（CPU 時間は 2〜5 秒）。
+MoonBit's optimized build took about 2 s twice, but 12–36 s on other runs while the load was high (2–5 s of CPU time).
 
-### 並列処理
+### Parallelism
 
-MoonBit には複数スレッドで計算する仕組みがまだなく、1.0 の後の課題とされています。代わりに、自分自身を子プロセスとして並べる方法を試しました。1 プロセスで 48 ms の仕事を 8 個同時に走らせて 72 ms、10 個で 94 ms でした。複数ファイルの整形はこの方法で並列にできます。1 ファイルの中の並列化はできません。
+MoonBit has no way yet to compute on multiple threads; it is listed as work for after 1.0. Instead, running itself as several child processes was tried. Eight concurrent processes of a 48 ms job took 72 ms, ten took 94 ms. Formatting multiple files can be parallelized this way. Parallelism within one file is not possible.
 
-### 書いてみて詰まった点
+### Snags while writing
 
-- **MoonBit**: バイト列との比較に `b'A'` が必要で、最初は大量の型エラーになりました。メッセージが直し方まで示すので、一括で直せました。組の返り値を `#valtype` の構造体に変えると、字句解析が 1.5 倍速くなりました。**速度を出すには値型を意識する必要があります。**
-- **Zig**: 一度で通り、クロスコンパイルも Windows、Linux（x86_64、arm64）向けに成功しました。
-- **Odin**: 一度で通りました。
-- **Roc**: 間違いは標準外の API 名などの数か所だけで、エラーも読みやすいものでした。ただし開発用ビルドは最適化版より約 200 倍遅く、`--specialize=no` で作ったものは 8 MB の入力で 1 分以上終わらず打ち切りました（原因は調べていません）。
-- **深いネスト**: 10 万段の括弧で、Rust、Zig、Odin、MoonBit はどれもスタックを使い切って異常終了しました。1 万段は全言語で通りました。どの言語でも、パーサ側に深さの上限か明示的なスタックが必要です。
+- **MoonBit**: comparing with byte strings needs `b'A'`, which caused many type errors at first. The messages showed the fix, so they were fixed in one go. Changing tuple return values to `#valtype` structs made lexing 1.5 times faster. **Getting speed requires thinking about value types.**
+- **Zig**: passed on the first try, and cross-compilation to Windows and Linux (x86_64, arm64) succeeded too.
+- **Odin**: passed on the first try.
+- **Roc**: only a few mistakes, such as names of non-standard APIs, and the errors were easy to read. But development builds are about 200 times slower than optimized ones, and a build with `--specialize=no` did not finish the 8 MB input within a minute and was stopped (cause not investigated).
+- **Deep nesting**: with 100,000 levels of brackets, Rust, Zig, Odin and MoonBit all ran out of stack and crashed. 10,000 levels passed in every language. In any language, the parser needs a depth limit or an explicit stack.
 
-## 候補の比較
+## Comparison of candidates
 
 | | MoonBit | Zig | Odin | Roc |
 |---|---|---|---|---|
-| 状態 | 1.0.0-rc2（2026-12-07）、正式版は 2027-02-18 予定 | 0.17.1（2026-11-02）、1.0 前 | 毎月の開発版 | 0.1.0（2026-11-30） |
-| メモリ | 自動管理、値型 | 手動、アリーナ | 手動、アリーナ | 自動管理。基盤側で確保方法を決められる |
-| メモリ安全 | あり | 一部（ReleaseSafe の検査） | 一部 | あり（ただし後述の不具合） |
-| 直和型と網羅性検査 | あり、パターンが強力 | あり | あり、パターンは簡素 | あり、パターンが強力 |
-| 計算の並列化 | プロセス単位のみ | スレッド | スレッド | 標準機能は今後 |
-| 他 OS 向けの生成 | 各 OS でのビルドが前提 | 1 台で全 OS 分 | 未確認 | 対応 OS は多いが未確認 |
-| 付属ツール | ビルド、テスト、整形、LSP、証明（実験的） | ビルド、テスト、整形、ファズ | ビルド、テスト | ビルド、テスト、整形、LSP（実験的） |
+| Status | 1.0.0-rc2 (2026-12-07), final planned 2027-02-18 | 0.17.1 (2026-11-02), pre-1.0 | monthly dev builds | 0.1.0 (2026-11-30) |
+| Memory | automatic, value types | manual, arenas | manual, arenas | automatic; the platform can choose the allocation |
+| Memory safety | yes | partial (ReleaseSafe checks) | partial | yes (but see the bug below) |
+| Sum types and exhaustiveness | yes, powerful patterns | yes | yes, simple patterns | yes, powerful patterns |
+| Parallel computation | processes only | threads | threads | standard support is future work |
+| Targeting other OSes | assumes building on each OS | one machine builds for all | not checked | many OSes supported, not checked |
+| Bundled tools | build, test, format, LSP, proofs (experimental) | build, test, format, fuzz | build, test | build, test, format, LSP (experimental) |
 
-### 次点が Zig である理由
+### Why Zig is second
 
-総合的な速さ、アリーナ、スレッド、クロスコンパイルでは Zig が最良です。推薦を MoonBit にしたのは次の理由です。
+Zig is the best in overall speed, arenas, threads and cross-compilation. MoonBit was recommended for these reasons:
 
-- メモリ安全ではないため、AI が大量に書くコードでは壊れ方が厄介になります。
-- 0.16 で入出力、0.17 で組み込み関数名やビルドの仕組みが変わりました。今後も変更が続く見込みです。LSP の ZLS は 0.17.0 の時点で動かないと公式のリリースノートにあります。
-- ユーザーの環境に既に入っていて、「最近の面白い言語を試す」という目的には新しさが足りません。
+- Zig is not memory safe, so failures are more troublesome in code written in bulk by AI.
+- 0.16 changed I/O, and 0.17 changed builtin names and the build system. More changes are expected. The official release notes say the ZLS language server does not work as of 0.17.0.
+- It is already installed in the user's environment and is not new enough for the purpose of trying an interesting recent language.
 
-### 見送った候補
+### Candidates passed over
 
-- **Roc 0.1.0**: 字句解析は最速級で、設計も魅力的です。ただ公開直後で、最適化ビルドが解放済みの値を読み、**終了コード 0 のまま誤った出力を返す**という不具合（[#14093](https://github.com/roc-lang/roc/issues/14093)）が未解決です。コードを書き換える道具には致命的です。半年後なら有力です。
-- **Odin**: 速く素直ですが、パターンマッチが弱く、AST 処理で Zig を上回る理由がありません。
-- **Mojo 1.3.0**: 1.0 に達しましたが、主な対象は AI と GPU の計算です。
-- **Blood**: `unsafe` のないシステム言語で非常に面白いものの、コンパイラのソースも本体も調査時点で未公開です。
-- **zerolang**（Vercel Labs）: AI が機械語の 16 進を直接書く道具です。実験としては最高ですが、macOS と Windows の実行ファイルを作れません。
-- **Bend 2.0**: 証明付きで面白いものの、公式が Linux と macOS での利用を勧めています。
-- **Wado**: wasm 専用で、ネイティブの実行ファイルが作れません。
-- **OxCaml**: OCaml に確保の制御を加えた有力な系統ですが、Jane Street の実験場という位置付けで、新しい言語としての面白さも薄めです。
-- **Promise、Cinch、Astra**: 公開直後か個人開発の段階で、土台にするには早すぎます。
-- **C3、Nim、Swift、Lisette など**: 決め手がなく、詳しくは調べていません。
+- **Roc 0.1.0**: among the fastest at lexing, with an attractive design. But it was just released, and there is an open bug where an optimized build reads freed values and **returns wrong output with exit code 0** ([#14093](https://github.com/roc-lang/roc/issues/14093)). That is fatal for a tool that rewrites code. A strong candidate in half a year.
+- **Odin**: fast and straightforward, but weak pattern matching and no reason to prefer it over Zig for AST processing.
+- **Mojo 1.3.0**: has reached 1.0, but mainly targets AI and GPU computation.
+- **Blood**: a very interesting systems language without `unsafe`, but neither the compiler source nor the compiler was public at the time of the survey.
+- **zerolang** (Vercel Labs): a tool in which AI writes machine code in hex directly. Great as an experiment, but cannot produce macOS or Windows executables.
+- **Bend 2.0**: interesting for its proofs, but the project recommends Linux and macOS.
+- **Wado**: wasm only; no native executables.
+- **OxCaml**: a strong option that adds allocation control to OCaml, but it is positioned as Jane Street's testing ground and is less interesting as a new language.
+- **Promise, Cinch, Astra**: just released or one-person projects, too early to build on.
+- **C3, Nim, Swift, Lisette and others**: nothing decisive; not examined in detail.
 
-## MoonBit の最大のリスクと逃げ道
+## MoonBit's biggest risk and the way out
 
-**最大のリスクは、メモリの確保と並列化を自分で制御できないことです。** アリーナもスレッドもないので、速度の上限はコンパイラと実行時ライブラリに左右されます。
+**The biggest risk is having no control over memory allocation and parallelism.** With neither arenas nor threads, the speed ceiling depends on the compiler and runtime library.
 
-対策:
+Mitigations:
 
-- AST は小さな節を大量に確保せず、整数の添字で指す平らな配列に置きます。トークンと節は値型にします。
-- 複数ファイルはプロセス単位で並列にします。
+- Do not allocate many small AST nodes; put them in flat arrays referenced by integer indices. Make tokens and nodes value types.
+- Parallelize multiple files by process.
 
-その他のリスク:
+Other risks:
 
-- コンパイラにはまだ内部エラーが報告されています。rc 版なので、使う版を固定してください。
-- インストーラが対応するのは macOS（Apple Silicon）と Linux（x86_64、arm64）、別のスクリプトで Windows（x86_64）です。Windows と Linux での動作、Intel Mac 向けの配布は確かめていません。
-- 中心は 1 社の開発で、整形ツールなど一部は非公開です。コンパイラは SSPL に似た独自ライセンスですが、生成物に埋め込まれる部分は MIT で配布でき、標準ライブラリは Apache-2.0 です。
+- Internal compiler errors are still being reported. It is an rc, so pin the version.
+- The installer supports macOS (Apple Silicon) and Linux (x86_64, arm64), with a separate script for Windows (x86_64). Behavior on Windows and Linux and distribution for Intel Macs were not checked.
+- Development is centered on one company, and some parts, such as the formatter, are not public. The compiler has its own SSPL-like license, but the parts embedded in generated output may be distributed under MIT, and the standard library is Apache-2.0.
 
-行き詰まったときの逃げ道:
+Ways out if stuck:
 
-1. ネイティブ版は C のソースを経由して作られます（実測）。C の関数も呼べるので、遅い部分だけを C や Zig に置き換えられます。
-2. MoonBit のコードを静的ライブラリにできます（伝聞）。CLI や並列処理を別の言語で書き、中核だけを残す構成が取れます。
-3. テストは CLI の水準で書かれ、実装言語に依存しません。最悪の場合は、テストをそのまま使って Zig か Rust に移植できます。
+1. The native build goes through C source (measured). C functions can also be called, so just the slow parts can be replaced with C or Zig.
+2. MoonBit code can be built into a static library (reported). The CLI and parallelism can be written in another language, keeping only the core.
+3. The tests are written at the CLI level and do not depend on the implementation language. In the worst case, port to Zig or Rust and keep the tests.
 
-早めに見切るため、**パーサの試作が 1 スレッドで Rust 版の 2 倍以上遅く、平らな AST でも縮まらなければ Zig に切り替える**という基準を提案します。
+To give up early if needed, the proposed criterion is: **switch to Zig if the parser prototype is at least twice as slow as the Rust version on one thread and a flat AST does not close the gap.**
 
-## 出典
+## Sources
 
-- MoonBit: [1.0 RC の告知](https://www.moonbitlang.com/blog/moonbit-1-0-rc)、[更新履歴](https://www.moonbitlang.com/updates/)、[コンパイラ](https://github.com/moonbitlang/moonbit-compiler)、[不具合の報告先](https://github.com/moonbitlang/moonbit-docs/issues)
-- Zig: [ダウンロード](https://ziglang.org/download/)、[0.17.0 のリリースノート](https://ziglang.org/download/0.17.0/release-notes.html)、[0.16.0 のリリースノート](https://ziglang.org/download/0.16.0/release-notes.html)
-- Roc: [0.1.0 の告知](https://rtfeldman.com/roc-0.1.0)、[リポジトリ](https://github.com/roc-lang/roc)
-- Odin: [リリース](https://github.com/odin-lang/Odin/releases)
-- その他: [Mojo](https://mojolang.org/releases/)、[Blood](https://github.com/anomalyco/blood)、[zerolang](https://github.com/vercel-labs/zerolang)、[Bend](https://github.com/bendlang/bend)、[Wado](https://github.com/wado-lang/wado)、[OxCaml](https://oxcaml.org/)、[Promise](https://promise-lang.org/)、[Cinch](https://www.iankduncan.com/engineering/2026-11-24-introducing-cinch)、[Astra](https://astra-lang.org/)
+- MoonBit: [1.0 RC announcement](https://www.moonbitlang.com/blog/moonbit-1-0-rc), [updates](https://www.moonbitlang.com/updates/), [compiler](https://github.com/moonbitlang/moonbit-compiler), [bug tracker](https://github.com/moonbitlang/moonbit-docs/issues)
+- Zig: [downloads](https://ziglang.org/download/), [0.17.0 release notes](https://ziglang.org/download/0.17.0/release-notes.html), [0.16.0 release notes](https://ziglang.org/download/0.16.0/release-notes.html)
+- Roc: [0.1.0 announcement](https://rtfeldman.com/roc-0.1.0), [repository](https://github.com/roc-lang/roc)
+- Odin: [releases](https://github.com/odin-lang/Odin/releases)
+- Others: [Mojo](https://mojolang.org/releases/), [Blood](https://github.com/anomalyco/blood), [zerolang](https://github.com/vercel-labs/zerolang), [Bend](https://github.com/bendlang/bend), [Wado](https://github.com/wado-lang/wado), [OxCaml](https://oxcaml.org/), [Promise](https://promise-lang.org/), [Cinch](https://www.iankduncan.com/engineering/2026-11-24-introducing-cinch), [Astra](https://astra-lang.org/)

@@ -2,48 +2,139 @@
 
 # arf
 
-速くて、途中で諦めない Rust フォーマッタです。rustfmt のスタイルを、一貫した線形時間の規則で実現します。
+A fast Rust formatter in rustfmt's style that does not give up on hard code.
 
-- **rustfmt とほぼ同じ結果**: rustfmt で整形済みの実在コード 35 万行（ripgrep、serde、regex、tokio）で、99.90% の行が一致します。
-- **諦めない**: 長い文字列や途中のコメントが 1 つあっても、その周りを必ず整形します。rustfmt は文全体をそのまま残すことがあります。
-- **速い**: 50 万行、1,091 ファイルの `--check` が 64 ms です（rustfmt は 1.7 秒）。入れ子が深くても遅くなりません。
-- **壊さない**: 書き込む前に毎回、すべてのトークンとコメントが残っているかを照合します。
-- **独立している**: rustc に依存せず、安定版の Rust だけでビルドできます。依存クレートはなく、wasm でも動きます。
+[Try it in your browser](https://arf-demo-0da87827.nahco3-ta.workers.dev) (the formatter runs locally, as wasm)
 
-## 使い方
+## Why arf
+
+- **Fast.** `--check` on 1,091 files (500,000 lines) takes 64 ms; rustfmt takes 1.7 s. Deep nesting does not slow it down.
+- **Never gives up.** A long string literal or a comment in an odd place makes rustfmt leave whole statements unformatted. arf formats everything around it.
+- **Never corrupts.** Before writing a file, arf checks that every token and comment is still there. On a syntax error it changes nothing.
+- **Standalone.** No rustc internals and no dependencies. It builds with stable Rust and runs in wasm.
+- **Close to rustfmt.** On 350,000 lines of real code formatted by rustfmt (ripgrep, serde, regex, tokio), 99.90% of lines match.
+
+## Install
+
+Linux and macOS:
 
 ```bash
-cargo install --path .
+curl -fsSL https://github.com/nahco314/arf/releases/latest/download/install.sh | sh
+```
 
-arf format src/              # その場で書き換える
-arf format --check src/      # 整形が必要なファイルを表示する（あれば終了コード 1）
-arf format - < in.rs         # 標準入力から標準出力へ
+Windows:
+
+```powershell
+powershell -c "irm https://github.com/nahco314/arf/releases/latest/download/install.ps1 | iex"
+```
+
+From source (Rust 1.95 or later):
+
+```bash
+cargo install --git https://github.com/nahco314/arf
+```
+
+## Quick start
+
+```bash
+arf format src/              # rewrite in place
+arf format --check src/      # list files that need formatting (exit code 1 if any)
+arf format - < in.rs         # stdin to stdout
 arf format --edition 2021 --config max_width=120 src/
 ```
 
-`mod foo;` はたどらず、渡されたものだけを整形します。
+Directories are searched for `*.rs` files. `arf format` formats only what you pass and does not follow `mod foo;`. Exit codes are 0 for success, 1 when `--check` finds unformatted files and 2 for errors. See the [CLI reference](docs/cli.md).
 
-## 設定
+## cargo arf
 
-`rustfmt.toml` / `.rustfmt.toml` を読みます。`--config` でも指定できます（`ignore` を除く）。名前と値は rustfmt と同じで、★は rustfmt では nightly 限定のものです。
+`cargo arf` is the counterpart of `cargo fmt`.
 
-| 設定 | 既定 | 内容 |
+```bash
+cargo arf                  # format the current package
+cargo arf --all            # format the whole workspace
+cargo arf -p my-crate      # format one package
+cargo arf --check          # for CI
+```
+
+## Migrating from rustfmt
+
+arf reads your `rustfmt.toml`, so most projects need no configuration changes.
+
+```bash
+arf migrate            # print the migration plan
+arf migrate --write    # apply it
+```
+
+Expect a small one-time diff (see [differences from rustfmt](#differences-from-rustfmt)). Settings that arf does not support are ignored with a warning.
+
+## Editor setup
+
+Every editor that can pipe a buffer through a command can use `arf format -`.
+
+**VS Code and other rust-analyzer clients** (`settings.json`):
+
+```json
+{
+  "rust-analyzer.rustfmt.overrideCommand": ["arf", "format", "-"]
+}
+```
+
+**Neovim** ([conform.nvim](https://github.com/stevearc/conform.nvim)):
+
+```lua
+require("conform").setup({
+  formatters = {
+    arf = {
+      command = "arf",
+      args = { "format", "-" },
+      cwd = function(_, ctx) return ctx.dirname end,
+    },
+  },
+  formatters_by_ft = { rust = { "arf" } },
+})
+```
+
+**Helix** (`languages.toml`):
+
+```toml
+[[language]]
+name = "rust"
+formatter = { command = "arf", args = ["format", "-"] }
+```
+
+**Zed** (`settings.json`):
+
+```json
+{
+  "languages": {
+    "Rust": { "formatter": { "external": { "command": "arf", "arguments": ["format", "-"] } } }
+  }
+}
+```
+
+With stdin, the edition and `rustfmt.toml` are looked up from the working directory, and `ignore` does not apply.
+
+## Configuration
+
+arf reads `rustfmt.toml` / `.rustfmt.toml`, and `--config` sets the same options (except `ignore`). Names and values are rustfmt's. Options marked ★ are nightly-only in rustfmt.
+
+| Option | Default | Description |
 |---|---|---|
-| `max_width`、`tab_spaces`、`hard_tabs` | 100、4、false | 行の幅と字下げ |
-| `use_small_heuristics` | `Default` | 短い式を 1 行に置く基準。`Max` は幅に入る限り 1 行、`Off` は構造体と `if` を必ず開く |
-| `newline_style` | `Auto` | 改行コード。`Unix`、`Windows`、`Native` |
-| `ignore` ★ | なし | 整形しないファイル。`.gitignore` と同じ書き方（`*` `?` `**` `!`） |
-| `group_imports` ★ | `Preserve` | `StdExternalCrate` は `use` を標準・外部・自クレートに分ける。`One` は 1 つに集める |
-| `imports_granularity` ★ | `Preserve` | `use` をまとめる単位。`Crate`、`Module`、`Item`、`One` |
-| `use_field_init_shorthand` | false | `S { a: a }` を `S { a }` にする |
-| `format_code_in_doc_comments` ★ | false | doc コメントの中のコードも整形する |
-| `edition`、`style_edition` | 下記 | 構文と、スタイルの版 |
+| `max_width`, `tab_spaces`, `hard_tabs` | 100, 4, false | Line width and indentation |
+| `use_small_heuristics` | `Default` | When short expressions stay on one line. `Max`: whenever they fit the width. `Off`: always break struct literals and `if` |
+| `newline_style` | `Auto` | Line endings: `Unix`, `Windows`, `Native` |
+| `ignore` ★ | none | Files not to format, in `.gitignore` syntax (`*` `?` `**` `!`) |
+| `group_imports` ★ | `Preserve` | `StdExternalCrate` separates `use` declarations into std, external and own crate. `One` puts them in one group |
+| `imports_granularity` ★ | `Preserve` | How `use` declarations are merged: `Crate`, `Module`, `Item`, `One` |
+| `use_field_init_shorthand` | false | Turn `S { a: a }` into `S { a }` |
+| `format_code_in_doc_comments` ★ | false | Also format code in doc comments |
+| `edition`, `style_edition` | see below | Syntax and style version |
 
-edition は `--edition`、`Cargo.toml`（ワークスペースの継承を含む）、`rustfmt.toml` の順に見て、どこにもなければ 2024 です。
+The edition comes from `--edition`, then `Cargo.toml` (including workspace inheritance), then `rustfmt.toml`, and defaults to 2024.
 
-## 例
+## Differences from rustfmt
 
-rustfmt 1.100.1 は、次のコードの空白を何も直しません。
+rustfmt 1.100.1 fixes none of the whitespace in this code:
 
 ```rust
 fn build() -> Command {
@@ -51,7 +142,7 @@ fn build() -> Command {
 }
 ```
 
-arf の結果:
+arf prints:
 
 ```rust
 fn build() -> Command {
@@ -63,33 +154,49 @@ fn build() -> Command {
 }
 ```
 
-ほかの違いは [tests/better](tests/better) と、[設計文書の 3.8](docs/design.md) にあります。
+arf also keeps comments that rustfmt deletes, and in some places chooses a layout that fits where rustfmt's overflows. Each deliberate difference has a test case in [tests/better](tests/better); [the design document, 3.8](docs/design.md#38-match-rate-with-rustfmt-and-remaining-differences), summarizes them.
 
-## 速さ
+Limitations:
 
-Apple M4 で `bench/run.py` を動かした中央値です。
+- The output is not identical to rustfmt's. arf approximates some of rustfmt's greedy decisions, such as which level of nested calls to open.
+- Only the options in the table above are supported.
+- Some code is kept as written: `macro` 2.0 definitions, and macro arguments that do not parse as Rust.
+- Rules specific to style edition 2027 are not implemented.
 
-| | arf | rustfmt | |
+## Benchmarks
+
+Medians from `bench/run.py` on an Apple M4.
+
+| Workload | arf | rustfmt | Ratio |
 |---|---|---|---|
-| `fn main() { return; }` だけの 1 ファイル | 3.1 ms | 19.7 ms | 6 倍 |
-| 約 500 行の 1 ファイル | 3.8 ms | 21.8 ms | 6 倍 |
-| 約 10 万行の 1 ファイル | 78 ms | 414 ms | 5 倍 |
-| 1,091 ファイル（50 万行）の `--check` | 64 ms | 1,702 ms | 26 倍 |
-| 2,000 個のメソッドチェーン | 5.6 ms | 337 ms | 60 倍 |
-| 500 段の関数呼び出し | 3.9 ms | 30 秒で打ち切り | |
+| one file with only `fn main() { return; }` | 3.1 ms | 19.7 ms | 6x |
+| one file of about 500 lines | 3.8 ms | 21.8 ms | 6x |
+| one file of about 100,000 lines | 78 ms | 414 ms | 5x |
+| `--check` on 1,091 files (500,000 lines) | 64 ms | 1,702 ms | 26x |
+| chain of 2,000 method calls | 5.6 ms | 337 ms | 60x |
+| function calls nested 500 deep | 3.9 ms | stopped after 30 s | |
 
-rustfmt は 1 スレッド、arf はファイル単位で並列です。
+rustfmt runs on one thread; arf works on files in parallel.
 
-## 開発
+## How it works
+
+A hand-written parser builds a flat syntax tree. The tree becomes a Prettier-style document in which every node knows its widths, computed once, bottom-up. The printer uses them to choose a layout without lookahead or backtracking, so formatting takes linear time and has no way to fail. The output is then lexed again and compared with the input before anything is written. Details are in [docs/design.md](docs/design.md).
+
+## Development
 
 ```bash
 cargo build --release
-tests/run.py --arf target/release/arf --no-corpus   # 手早い確認
-demo/build.sh && node demo/check.mjs                # wasm 版
+tests/run.py --arf target/release/arf --no-corpus   # quick check
+demo/build.sh && node demo/check.mjs                # wasm build
 ```
 
-すべてのテストには、基準の rustfmt と外部のコードが要ります。手順は [docs/testing.md](docs/testing.md) にあります。
+The full test suite needs a reference rustfmt and external code; see [docs/testing.md](docs/testing.md).
 
-- [docs/design.md](docs/design.md): 構文解析とアルゴリズム
-- [docs/testing.md](docs/testing.md): CLI の契約、テスト、ベンチマーク
-- [docs/language.md](docs/language.md): 実装言語の調査
+- [docs/cli.md](docs/cli.md): command-line reference
+- [docs/design.md](docs/design.md): parser and formatting algorithm
+- [docs/testing.md](docs/testing.md): tests and benchmarks
+- [docs/language.md](docs/language.md): survey of implementation languages
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option. Unless you state otherwise, any contribution you submit for inclusion is dual licensed as above, without additional terms.
